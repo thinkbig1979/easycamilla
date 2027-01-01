@@ -48,8 +48,16 @@ func (c *Client) Status() (daemon.Status, error) {
 	return r.Status, err
 }
 
-// Call starts the background process if needed.
+// Call starts the background process if needed. One of another version, which
+// was running while the program was replaced, is ended first: that mutes the
+// output. The new one turns the filters on again if they were on, and so the
+// output. Only a request that changes something does this, looking does not.
 func (c *Client) Call(q daemon.Request) (daemon.Response, error) {
+	if c.otherVersion() {
+		if err := daemon.End(c.Dirs); err != nil {
+			return daemon.Response{}, err
+		}
+	}
 	if err := c.ensure(); err != nil {
 		return daemon.Response{}, err
 	}
@@ -67,35 +75,43 @@ func (c *Client) Remove(id string) error {
 // output if that is muted.
 func (c *Client) Restore() (muted string, err error) { return system.Restore() }
 
+// otherVersion reports whether a background process of another version runs.
+func (c *Client) otherVersion() bool {
+	r, err := daemon.Call(c.Dirs, daemon.Request{Op: "status"})
+	return err == nil && r.Version != daemon.Protocol
+}
+
 // Leave prepares for the removal of the program. Players are on their normal
 // output again, muted if that is louder than it was, and nothing of us runs or
 // starts any more. It does not start a background process for this.
 func (c *Client) Leave() (muted string, err error) {
-	r, err := daemon.Call(c.Dirs, daemon.Request{Op: "leave"})
-	if err == nil {
-		for end := time.Now().Add(5 * time.Second); !errors.Is(err, daemon.ErrNotRunning); time.Sleep(50 * time.Millisecond) {
-			if time.Now().After(end) {
-				return r.Muted, errors.New("the background process does not stop")
-			}
-			_, err = daemon.Call(c.Dirs, daemon.Request{Op: "status"})
-		}
-	} else if !errors.Is(err, daemon.ErrNotRunning) {
-		return r.Muted, err
-	}
-	why, err := system.FindSilence()
-	if err != nil {
-		return r.Muted, err
-	}
-	// Muted now, or since the last logout.
-	if muted = cmp.Or(r.Muted, why.Muted); why.Stuck {
-		if muted, err = system.Restore(); err != nil {
-			return muted, err
-		}
-	}
+	muted, err = c.turnOff()
+	// Also if that failed: a program that is gone must not start at login.
 	if c.Autostart() && c.SetAutostart(false) != nil {
 		// Without systemd, or without a session: the files are all there is.
 		_ = os.Remove(filepath.Join(filepath.Dir(c.unitPath()), "default.target.wants", unit))
 		_ = os.Remove(c.unitPath())
+	}
+	return muted, err
+}
+
+func (c *Client) turnOff() (muted string, err error) {
+	if !c.otherVersion() {
+		r, err := daemon.Call(c.Dirs, daemon.Request{Op: "leave"})
+		if muted = r.Muted; err != nil && !errors.Is(err, daemon.ErrNotRunning) {
+			return muted, err
+		}
+	}
+	if err := daemon.End(c.Dirs); err != nil {
+		return muted, err
+	}
+	why, err := system.FindSilence()
+	if err != nil {
+		return muted, err
+	}
+	// Muted now, or since the last logout.
+	if muted = cmp.Or(muted, why.Muted); why.Stuck {
+		return system.Restore()
 	}
 	return muted, nil
 }

@@ -248,6 +248,9 @@ func run(args []string) (err error) {
 		if err == nil {
 			fmt.Println("The filters are off.")
 			mutedNote(r.Muted)
+			if r.Muted == "" && r.Status.Silent != "" {
+				fmt.Println("NOTE:", r.Status.Silent)
+			}
 		}
 		return err
 	case "match":
@@ -414,6 +417,9 @@ func show(s daemon.Status) {
 		if s.VolumeProblem != "" {
 			fmt.Println("NOTE:", advice(s))
 		}
+		if s.Meanwhile != "" {
+			fmt.Println("NOTE:", s.Meanwhile)
+		}
 		if s.Open != "" {
 			fmt.Printf("NOTE: %s (%s)\n", daemon.OpenText, s.Open)
 		}
@@ -434,6 +440,8 @@ func show(s daemon.Status) {
 // advice tells what to do in a situation that needs the user.
 func advice(s daemon.Status) string {
 	switch {
+	case s.Meanwhile != "":
+		return s.Meanwhile
 	case s.State == session.Waiting:
 		return "Connect the output again and the sound continues."
 	case s.State == session.Running && !s.InUse:
@@ -452,6 +460,8 @@ func line(s daemon.Status) string {
 	switch {
 	case s.State == session.Stopped:
 		return "The filters are off."
+	case s.Meanwhile != "":
+		return "Without filters, " + string(s.State)
 	case s.State != session.Running:
 		return "Silent, " + string(s.State)
 	case !s.InUse:
@@ -557,7 +567,11 @@ func listen() error {
 			}
 		case <-tick.C:
 		}
-		next, err := daemon.Call(app.Dirs, q)
+		call := app.Call
+		if q.Op == "status" || q.Op == "switch" {
+			call = func(q daemon.Request) (daemon.Response, error) { return daemon.Call(app.Dirs, q) } // starts nothing
+		}
+		next, err := call(q)
 		if err != nil && q.Op == "status" {
 			return err
 		}

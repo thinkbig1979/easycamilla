@@ -2,7 +2,7 @@
 
 Usage: cases.py <case>, or without a case: list them.
 """
-import glob, json, os, re, signal, socket, struct, subprocess as sp, sys, time
+import glob, json, math, os, re, signal, socket, struct, subprocess as sp, sys, time
 
 VIRTUAL = "easycamilla_input"
 HOME = "/home/tester"
@@ -50,6 +50,14 @@ def stop(name, sig):
 
 
 class Audio:
+    procs = []
+
+    def stop(self):
+        for p in reversed(self.procs):
+            p.terminate()
+            p.wait()
+        self.procs = []
+
     def start(self):
         if "DBUS_SESSION_BUS_ADDRESS" not in ENV:  # WirePlumber needs it
             ENV["DBUS_SESSION_BUS_ADDRESS"] = sh("dbus-daemon", "--session", "--fork", "--print-address=1")
@@ -63,9 +71,7 @@ class Audio:
         time.sleep(0.7)
 
     def restart(self):
-        for p in reversed(self.procs):
-            p.terminate()
-            p.wait()
+        self.stop()
         time.sleep(0.3)
         self.start()
 
@@ -73,10 +79,13 @@ class Audio:
 audio = Audio()
 
 
-def sink(name, percent=None, mute=False, channels="front-left,front-right", description=None):
+def sink(name, percent=None, mute=False, channels="front-left,front-right", description=None, audible=False):
+    """audible: a recording of it follows the volume and the mute, so it is what you hear."""
     args = ["sink_name=" + name, "rate=48000", f"channels={channels.count(',') + 1}", "channel_map=" + channels]
     if description:
         args.append("sink_properties=node.description=\"" + description.replace(" ", "\\ ") + "\"")
+    if audible:
+        args.append("sink_properties=monitor.channel-volumes=true")
     module = sh("pactl", "load-module", "module-null-sink", *args)
     wait(lambda: name in sinks())
     if percent is not None:
@@ -139,10 +148,11 @@ def export(folder, gain):
 
 def prepare(output="", **outputs):
     """Starts the sound system with these outputs. Room lowers the sound by 10 dB, Soft by 40 dB."""
-    audio.start()
+    if not audio.procs:
+        audio.start()
     for name, v in outputs.items():
         sink(name, *(v if isinstance(v, tuple) else (v,)))
-    first = next(iter(outputs))
+    first = next(iter(outputs), None) or default()
     sh("pactl", "set-default-sink", first)
     if not wait(lambda: default() == first and first + ":playback_FL" in sh("pw-link", "-i")):
         sys.exit("the sound system of the test does not work")
@@ -164,7 +174,7 @@ def on(*a):
 def call(**q):
     s = socket.socket(socket.AF_UNIX)
     s.connect(STATE + "/control.sock")
-    s.sendall(json.dumps(q).encode())
+    s.sendall(json.dumps({"version": 2, **q}).encode())
     r = b""
     while b := s.recv(65536):
         r += b
@@ -242,22 +252,292 @@ def start_on_a_louder_output():
     is_level("the virtual output too", VIRTUAL, 20)
 
 
+def login():
+    sp.Popen(["easycamilla", "daemon"], env=ENV, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+
+def login_on_dac(name, percent, mute=False, before=lambda: None):
+    """Logout and login, with the speaker as the default output. dac is the chosen one."""
+    stop("easycamilla", signal.SIGTERM)
+    sh("pactl", "set-default-sink", "speaker")
+    before()
+    login()
+    check(name + ": the filters are on", wait(lambda: default() == VIRTUAL))
+    is_level(name, "dac", percent, mute)
+
+
+def paused_player():
+    """A player that is paused, as the browser with a video that waits."""
+    code = """
+import ctypes as c
+pa = c.CDLL("libpulse.so.0")
+for f in ("pa_mainloop_new", "pa_mainloop_get_api", "pa_context_new", "pa_stream_new"): getattr(pa, f).restype = c.c_void_p
+class Spec(c.Structure): _fields_ = [("format", c.c_int), ("rate", c.c_uint32), ("channels", c.c_uint8)]
+loop = c.c_void_p(pa.pa_mainloop_new()); x = c.c_void_p(pa.pa_context_new(c.c_void_p(pa.pa_mainloop_get_api(loop)), b"player"))
+pa.pa_context_connect(x, None, 0, None)
+while pa.pa_context_get_state(x) != 4: pa.pa_mainloop_iterate(loop, 1, None)
+s = c.c_void_p(pa.pa_stream_new(x, b"music", c.byref(Spec(5, 48000, 2)), None))
+pa.pa_stream_connect_playback(s, None, None, 1, None, None)
+while True: pa.pa_mainloop_iterate(loop, 1, None)
+"""
+    return sp.Popen([sys.executable, "-c", code], env=ENV)
+
+
+def players():
+    return [(p["corked"], p["properties"].get("application.name")) for p in json.loads(sh("pactl", "--format=json", "list", "sink-inputs") or "[]")]
+
+
 def login_keeps_the_volume():
     prepare("dac", speaker=10, dac=50)
     sh("pactl", "set-default-sink", "dac")
     on()
-    for i in (1, 2):
+    login_on_dac("login, a softer output is the default", 50)
+    login_on_dac("once more", 50)
+    quiet = lambda: put("speaker", 10, False) or app("status") and put("speaker", 10, True)
+    login_on_dac("the default output is muted by the user, and nothing plays", 50, before=quiet)
+    p = paused_player()
+    login_on_dac("a paused player on it", 50, before=quiet)
+    check("control: pactl lists a paused player", any(corked for corked, _ in players()), players())
+    p.kill()
+    login_on_dac("dac was reset to 90%", 50, before=lambda: put("dac", 90))
+
+
+def login_while_music_plays():
+    prepare("dac", speaker=40, dac=50)
+    sh("pactl", "set-default-sink", "dac")
+    on()
+    stop("easycamilla", signal.SIGTERM)
+    unplug("dac")
+    sh("pactl", "set-default-sink", "speaker")
+    login()
+    m = music()
+    wait(lambda: level("speaker")[1])
+    put("speaker", 40, False)  # the user listens without the filters
+    time.sleep(1)
+    out = app("status")[1]
+    says("status says where the sound is", out, "Without filters", "sound plays on speaker", "without the filters")
+    check("and not that it is silent", "Silent" not in out, out)
+    put("speaker", 10, True)
+    sink("dac")
+    check("dac is connected: the filters are on", wait(lambda: default() == VIRTUAL))
+    is_level("as soft as the sound was, and muted", "dac", 10, True)
+    m.kill()
+
+
+def login_on_a_new_output():
+    """Chosen while the filters were off. The dialog promised that it does not get louder."""
+    prepare(speaker=20, dac=100)
+    on()
+    stop("easycamilla", signal.SIGTERM)
+    s = json.load(open(CONFIG + "/settings.json"))
+    json.dump(dict(s, output="dac"), open(CONFIG + "/settings.json", "w"))
+    login()
+    check("the filters are on", wait(lambda: default() == VIRTUAL))
+    is_level("nothing plays, and no last volume is known: the lowest of both", "dac", 20)
+    put(VIRTUAL, 35)
+    is_level("the volume keys", "dac", 35)
+    login_on_dac("the next login keeps it", 35)
+
+
+def mute_survives_a_restart_of_pipewire():
+    prepare("speaker", speaker=50)
+    on()
+    put(VIRTUAL, 50, True)
+    is_level("the user mutes", "speaker", 50, True)
+    time.sleep(1.2)
+    audio.stop()
+    sh("rm", "-rf", HOME + "/.local/state/wireplumber")  # the device comes back as its hardware says
+    audio.start()
+    sink("speaker")
+    check("the filters are back", wait(lambda: default() == VIRTUAL))
+    is_level("still muted, at the same volume", "speaker", 50, True)
+    put(VIRTUAL, 50, False)
+    is_level("unmuted by the user", "speaker", 50)
+
+
+def pipewire_away_for_long():
+    prepare("speaker", speaker=50)
+    on()
+    audio.stop()
+    daemon = pids("easycamilla")[0]
+    time.sleep(36)
+    used = lambda: sum(int(x) for x in open(f"/proc/{daemon}/stat").read().rsplit(")", 1)[1].split()[11:15])
+    a = used()
+    time.sleep(7)  # longer than the 10 + 30 s after which it gave up before
+    percent = (used() - a) * 100 / os.sysconf("SC_CLK_TCK") / 7
+    check("waiting costs less than 5% of a core", percent < 5, f"{percent:.1f}%")
+    audio.start()
+    sh("pactl", "load-module", "module-null-sink", "sink_name=hdmi", "rate=48000", "channels=2")
+    check("another output appears first: muted", wait(lambda: level("hdmi")[1], 2), level("hdmi"))
+    sink("speaker")
+    check("the filters are back", wait(lambda: default() == VIRTUAL))
+    is_level("at the same volume", "speaker", 50)
+
+
+def old_background_process():
+    """0.1.0 turned the filters on, then the package was upgraded. That process knows other requests."""
+    old = "/app/old/easycamilla"
+    if not os.path.exists(old):
+        print("the build of 0.1.0 is missing")
+        sys.exit(77)
+    prepare(speaker=50)
+
+    def started():
         stop("easycamilla", signal.SIGTERM)
-        sh("pactl", "set-default-sink", "speaker")
-        daemon = sp.Popen(["easycamilla", "daemon"], env=ENV, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        check(f"login {i}: the filters are on", wait(lambda: default() == VIRTUAL))
-        is_level(f"login {i}: the softer default output changes nothing", "dac", 50)
-    daemon.terminate()
-    daemon.wait()
-    put("dac", 90)
-    sp.Popen(["easycamilla", "daemon"], env=ENV, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-    wait(lambda: default() == VIRTUAL)
-    is_level("login, the device was reset to 90%", "dac", 50)
+        put("speaker", 50)
+        sp.run([old, "-y", "apply", "room"], env=ENV, capture_output=True)
+        check("0.1.0 has the filters on", default() == VIRTUAL and os.readlink(f"/proc/{pids('easycamilla')[0]}/exe") == old)
+        return pids("easycamilla")[0]
+
+    first = started()
+    code, out = app("status")
+    says("looking: status", out, "FILTERS ON", "Room")
+    app("list")
+    app("doctor")
+    check("changes nothing", pids("easycamilla") == [first] and default() == VIRTUAL)
+    code, out = app("off")
+    says("off asks", out, "10 dB louder", "cancelled")
+    check("another process has the filters on now", first not in pids("easycamilla") and default() == VIRTUAL, default())
+    is_level("at the same volume", "speaker", 50)
+    app("-y", "off")
+    check("off works", default() == "speaker", default())
+    is_level("the volume is as it was", "speaker", 50)
+    started()
+    code, out = app("-y", "apply", "soft")
+    says("apply works", out, "FILTERS ON", "Soft")
+    started()
+    code, out = app("leave")
+    says("removal works", out, "MUTED")
+    check("nothing runs", code == 0 and not pids("easycamilla") and not pids("camilladsp") and default() == "speaker")
+
+
+# ---- what you hear
+
+
+def tone():
+    """-6 dBFS. Through Soft it is -46 dBFS, so a moment without the filters is clear."""
+    block = b"".join(struct.pack("<ff", *(2 * (0.5 * math.sin(2 * math.pi * 1000 * i / 48000),))) for i in range(48000))
+    open("/tmp/tone", "wb").write(block * 90)
+    return sp.Popen(["pacat", "--playback", "--raw", "--format=float32le", "--rate=48000", "--channels=2", "--latency-msec=50", "/tmp/tone"], stderr=sp.DEVNULL, env=ENV)
+
+
+class Recording:
+    """What comes out of a device. Linked by hand: a recorder with a target moves along with the default output."""
+
+    count = 0
+
+    def __init__(self, name):
+        Recording.count += 1
+        node, self.file = f"rec{Recording.count}", f"/tmp/rec{Recording.count}.wav"
+        self.p = sp.Popen(["pw-record", "--target", "0", "--rate", "48000", "--channels", "2", "--format", "f32", "--latency", "20ms", "-P", "{node.name=" + node + "}", self.file],
+                          stdout=sp.DEVNULL, stderr=sp.DEVNULL, env=ENV)
+        linked = lambda: all(f"{node}:input_{c}" in sh("pw-link", "-i") for c in ("FL", "FR"))
+        if not wait(linked):
+            sys.exit("the recorder of the test does not work")
+        for c in ("FL", "FR"):
+            sh("pw-link", f"{name}:monitor_{c}", f"{node}:input_{c}")
+        time.sleep(0.4)
+
+    def peaks(self):
+        """The level of each 10 ms, in dBFS."""
+        self.p.terminate()
+        self.p.wait()
+        b = open(self.file, "rb").read()
+        b = b[b.index(b"data") + 8 :]
+        x = struct.unpack(f"<{len(b) // 4}f", b[: len(b) // 4 * 4])[::2]
+        return [20 * math.log10(max(max(map(abs, x[i : i + 480])), 1e-6)) for i in range(0, len(x) - 480, 480)]
+
+
+def heard(name, rec, limit, silent_after=False, sound=True):
+    """Nothing above the limit, and at the end either the sound or silence."""
+    p = rec.peaks()
+    loud = sum(v > limit for v in p) * 10
+    end = max(p[-20:])
+    fine = (end < -100) if silent_after else (end > limit - 6 if sound else True)
+    check(name, loud == 0 and fine, f"loudest {max(p):.0f} dBFS, {loud} ms above {limit}, at the end {end:.0f}, {len(p) / 100:.1f} s")
+
+
+def nothing_loud_is_heard():
+    audio.start()
+    for name in ("speaker", "dac"):
+        sink(name, 100, audible=True)
+    prepare("speaker")
+    sh("pactl", "set-default-sink", "speaker")
+    tone()
+    r = Recording("speaker")
+    time.sleep(0.5)
+    p = r.peaks()
+    check("control: the recording hears the tone without the filters", -7 < max(p) < -5, f"{max(p):.0f} dBFS")
+    app("-y", "apply", "soft")
+    time.sleep(0.5)
+    for i in (1, 2):
+        r = Recording("speaker")
+        stop("easycamilla", signal.SIGTERM)
+        time.sleep(0.5)
+        heard(f"{i}: logout", r, -43, silent_after=True)
+        r = Recording("speaker")
+        app("start")
+        time.sleep(0.7)
+        heard(f"{i}: turned on", r, -43)
+    a, b = Recording("speaker"), Recording("dac")
+    app("output", "dac")
+    time.sleep(0.7)
+    heard("change of output: the old one", a, -43, silent_after=True)
+    heard("change of output: the new one", b, -43)
+    r = Recording("dac")
+    stop("easycamilla", signal.SIGKILL)
+    app("restore")
+    time.sleep(0.5)
+    heard("crash, then restore", r, -43, silent_after=True)
+    r = Recording("dac")
+    app("start")
+    time.sleep(0.7)
+    heard("turned on again", r, -43)
+    r = Recording("dac")
+    code, out = app("leave")
+    time.sleep(0.5)
+    heard("removal", r, -43, silent_after=True)
+    says("it says so", out, "MUTED")
+
+
+def returning_device_is_not_loud():
+    audio.start()
+    sink("speaker", 30, audible=True)
+    prepare("speaker")
+    sh("pactl", "set-default-sink", "speaker")
+    tone()
+    app("-y", "apply", "soft")
+    time.sleep(1)
+    r = Recording("speaker")
+    time.sleep(0.3)
+    before = max(r.peaks())
+    for name, away in (("unplugged", 2.5), ("a quick replug", 0)):
+        unplug("speaker")
+        time.sleep(away)
+        sh("pactl", "load-module", "module-null-sink", "sink_name=speaker", "rate=48000", "channels=2", "sink_properties=monitor.channel-volumes=true")
+        sh("pactl", "set-sink-volume", "speaker", "100%")
+        r = Recording("speaker")
+        check(name + ": the filters are back", wait(lambda: "FILTERS ON" in app("status")[1]))
+        time.sleep(3)
+        heard(f"{name}: never louder than the {before:.0f} dBFS of before", r, before + 1)
+
+
+def crash_loop():
+    prepare(speaker=50)
+    on()
+    for _ in range(4):
+        if wait(lambda: pids("camilladsp"), 4):
+            time.sleep(0.4)
+            for p in pids("camilladsp"):
+                os.kill(p, signal.SIGKILL)
+    check("it stops, and the output is muted", wait(lambda: default() == "speaker" and level("speaker")[1]), default())
+    check("the background process still runs", bool(pids("easycamilla")))
+    # No command and no window looks. The background process does, each second.
+    put("speaker", 50, False)
+    time.sleep(1.6)
+    put("speaker", 50, True)
+    on("start")
+    is_level("a later mute of the user stays", "speaker", 50, True)
 
 
 def silence_is_explained():
@@ -380,6 +660,9 @@ def surround_is_refused():
     on()
 
 
+LIMIT = 0.15
+
+
 def restart(late):
     prepare("speaker", speaker=50)
     on()
@@ -395,7 +678,8 @@ def restart(late):
             now = time.time()
             loud += (now - before) * bad
             before = now
-        check(f"round {i}: muted as soon as it appears", loud < 0.15, f"{loud * 1000:.0f} ms audible")
+        # Spec 7 names this limit. It includes one round of this loop.
+        check(f"round {i}: muted as soon as it appears", loud < LIMIT, f"{loud * 1000:.0f} ms audible")
         check(f"round {i}: the filters are back", wait(lambda: default() == VIRTUAL and "FILTERS ON" in app("status")[1]))
         is_level(f"round {i}: at the same volume", "speaker", 50)
         time.sleep(1)
@@ -566,8 +850,11 @@ def port_is_closed():
     check("and cannot change the sound or write a file", other_program({"SetConfig": json.dumps(FILE)}) is None)
     time.sleep(1.5)
     check("the file is as it was", open(HOME + "/notes.txt").read() == "my notes")
+    check("the program knows that it is closed", call(op="status")["status"].get("open", "") == "")
     out = app("status")[1]
     check("nothing to report", "NOTE" not in out, out)
+    r = sp.run(["/app/session.test", "-test.run", "Seal", "-test.v"], capture_output=True, text=True)
+    check("the unit tests of the closing ran, and none was skipped", r.returncode == 0 and "--- PASS: TestSeal" in r.stdout and "SKIP" not in r.stdout, r.stdout + r.stderr)
     says("doctor", app("doctor")[1], "ok       CamillaDSP is closed to other programs")
     first = pids("camilladsp")
     stop("camilladsp", signal.SIGKILL)
@@ -635,7 +922,9 @@ def port_was_used_before_it_closed():
             check("the sound is on its normal output", default() == "speaker", default())
 
 
-CASES = {f.__name__.replace("_", "-"): f for f in (
+CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
+    pipewire_away_for_long, nothing_loud_is_heard, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,
     start_on_a_louder_output, silence_is_explained, name_with_an_accent, matching_off_asks, waiting_for_the_output, later_mute_of_the_user,

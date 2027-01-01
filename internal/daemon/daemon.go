@@ -67,7 +67,12 @@ type saved struct {
 	Problem  string `json:"problem,omitempty"` // why the last session ended
 }
 
+// Protocol is the version of Request and Response. Raise it with each change
+// that another version cannot handle: see Client.Call and serve.
+const Protocol = 2
+
 type Request struct {
+	Version int         `json:"version"`
 	Op      string      `json:"op"` // status, apply, start, undo, switch, set, off, leave
 	Profile Ref         `json:"profile"`
 	Path    engine.Path `json:"path"`
@@ -110,10 +115,14 @@ type Status struct {
 	// to do. Fix is the request that solves it: start, or restore.
 	Silent string `json:"silent,omitempty"`
 	Fix    string `json:"fix,omitempty"`
+	// Meanwhile says where the sound goes while the filters wait for the output.
+	// Empty: nowhere.
+	Meanwhile string `json:"meanwhile,omitempty"`
 }
 
 type Response struct {
-	Error string `json:"error,omitempty"`
+	Version int    `json:"version"`
+	Error   string `json:"error,omitempty"`
 	// Confirm is a question: repeat the request with Louder as Confirmed.
 	Confirm string `json:"confirm,omitempty"`
 	Louder  Louder `json:"louder"`
@@ -256,14 +265,30 @@ func OfflineStatus(d Dirs) Status {
 
 // explained adds why there is no sound, if that is our doing.
 func (s Status) explained() Status {
+	if s.State != session.Stopped {
+		return s // and no commands for it
+	}
 	switch why, _ := system.FindSilence(); {
-	case s.State != session.Stopped:
 	case why.Stuck:
 		s.Silent, s.Fix = "The background process was stopped. Turn the filters on again, or restore the normal sound: it comes back muted, because it can be much louder.", "restore"
 	case why.Muted != "":
 		s.Silent, s.Fix = why.Muted+" is muted for safety, because sound without the filters can be much louder. Turn the filters on again, or turn the volume down and unmute it in the sound settings.", "start"
 	}
 	return s
+}
+
+// meanwhile tells where the sound goes until the output is there.
+func meanwhile() string {
+	name, muted, byUs := system.Elsewhere()
+	switch {
+	case name == "":
+		return ""
+	case byUs:
+		return "Until then, " + name + " is muted for safety, because sound without the filters can be much louder. To listen without them, turn the volume down and unmute it in the sound settings."
+	case muted:
+		return "Until then, " + name + " is muted, and has no filters."
+	}
+	return "Until then, sound plays on " + name + ", without the filters."
 }
 
 const idleTime = 30 * time.Second
@@ -386,20 +411,24 @@ func Run(ctx context.Context, dirs Dirs) error {
 }
 
 // start makes one attempt to start the last profile, if that is wanted. After
-// login it can take a while before the audio system is ready. An output that
-// is not connected can come at any time.
+// login it can take a while before the audio system is ready. Another failure
+// than that is tried again for a while, and then reported.
 func (d *daemon) start() {
 	if d.starting.IsZero() {
 		return
 	}
 	if d.sess == nil {
 		// Before the profile is read, because that takes time and this can last.
-		if out := d.settings.Output; out != "" {
-			if ok, err := system.Present(out); err == nil && !ok {
-				d.saved.Problem = fmt.Sprintf("output %q: %v", out, system.ErrNoOutput)
-				d.starting = time.Now()
-				return
-			}
+		// Both can come back at any time, so there is no end to it.
+		out := d.settings.Output
+		if ok, err := system.Present(out); err != nil {
+			d.saved.Problem = "PipeWire does not answer"
+			d.starting = time.Now()
+			return
+		} else if !ok && out != "" {
+			d.saved.Problem = fmt.Sprintf("output %q: %v", out, system.ErrNoOutput)
+			d.starting = time.Now()
+			return
 		}
 		_, err := d.apply(*d.saved.Active, nil, true)
 		if errors.Is(err, system.ErrNoOutput) {
@@ -458,8 +487,14 @@ func (d *daemon) serve(c net.Conn) {
 	}
 	d.mu.Lock()
 	d.collect()
-	r, err := d.handle(q)
-	if err != nil {
+	var r Response
+	var err error
+	if q.Version != Protocol && q.Op != "status" && q.Op != "switch" {
+		err = errors.New("this window or command is from another version of EasyCamilla. Close it and open it again")
+	} else {
+		r, err = d.handle(q)
+	}
+	if r.Version = Protocol; err != nil {
 		r.Error = err.Error()
 	}
 	r.Status = d.status()
@@ -484,6 +519,7 @@ func (d *daemon) status() Status {
 				s.Name = e.Name
 			}
 		}
+		s.Meanwhile = meanwhile()
 	}
 	if d.active != nil {
 		s.Profile, s.Name = &d.active.ref, d.active.profile.Name
@@ -695,6 +731,15 @@ func askOff(filters, device float64, confirmed *Louder) Response {
 	return Louder{Sound: up}.ask(question, confirmed)
 }
 
+// mayBeLoud decides whether the output stays unmuted at off. If not known how
+// much louder it gets, or if nobody can answer the question, it does not.
+func mayBeLoud(question Response, unknown error, quiet bool) (Response, bool) {
+	if unknown != nil || quiet && question.Confirm != "" {
+		return Response{}, false
+	}
+	return question, true
+}
+
 // off restores the normal sound. quiet mutes it where off would ask.
 func (d *daemon) off(confirmed *Louder, quiet bool) (r Response, err error) {
 	if d.sess == nil {
@@ -704,12 +749,9 @@ func (d *daemon) off(confirmed *Louder, quiet bool) (r Response, err error) {
 	}
 	loud := true
 	if d.sess.Status().InUse {
-		if device, err := d.sess.Louder(); err != nil {
-			loud = false // no figure to ask about
-		} else if r = askOff(-d.active.level(), device, confirmed); r.Confirm != "" && !quiet {
+		device, err := d.sess.Louder()
+		if r, loud = mayBeLoud(askOff(-d.active.level(), device, confirmed), err, quiet); r.Confirm != "" {
 			return r, nil
-		} else if r.Confirm != "" {
-			r, loud = Response{}, false
 		}
 	}
 	r.Muted, err = d.sess.Stop(loud)
@@ -721,6 +763,7 @@ func (d *daemon) off(confirmed *Louder, quiet bool) (r Response, err error) {
 // Call sends one request. It fails with ErrNotRunning if there is no daemon.
 func Call(dirs Dirs, q Request) (Response, error) {
 	var r Response
+	q.Version = Protocol
 	c, err := net.DialTimeout("unix", dirs.Socket(), time.Second)
 	if err != nil {
 		return r, ErrNotRunning

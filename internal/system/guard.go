@@ -120,6 +120,23 @@ func guardDefault(seen map[int]bool) {
 	}
 }
 
+// Elsewhere is the output that players use now, if that is not our virtual one.
+func Elsewhere() (name string, muted, byUs bool) {
+	now, err := DefaultSink()
+	if err != nil || now == InputSink {
+		return "", false, false
+	}
+	all, err := sinks()
+	s, ok := all[now]
+	if err != nil || !ok {
+		return "", false, false
+	}
+	if dir, err := StateDir(); err == nil && s.mute {
+		byUs = slices.Contains(mutedByUs(dir), now)
+	}
+	return label(all, now, s), s.mute, byUs
+}
+
 // Silence is a reason for no sound while the filters are off.
 type Silence struct {
 	// Stuck: players are on our virtual sink, and nothing plays it.

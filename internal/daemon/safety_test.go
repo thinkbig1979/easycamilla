@@ -3,6 +3,8 @@ package daemon
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"easycamilla/internal/fakeaudio"
 	"easycamilla/internal/library"
 	"easycamilla/internal/session"
+	"easycamilla/internal/system"
 )
 
 func TestMain(m *testing.M) { fakeaudio.Main(m) }
@@ -176,4 +179,116 @@ func TestSilenceWhileOffIsReported(t *testing.T) {
 	a.Sink("easycamilla_input", 50, false)
 	a.Change(func(f *fakeaudio.State) { f.Default = "easycamilla_input" })
 	check("killed", "background process was stopped", "restore")
+}
+
+// PipeWire is away for a long time: keep trying, and keep the guard.
+func TestStartGoesOnUntilTheSoundSystemIsBack(t *testing.T) {
+	a := fakeaudio.New(t)
+	d := newDaemon(t)
+	d.saved.Active, d.starting, d.guard = &Ref{"soft", 1}, time.Now().Add(-time.Hour), system.StartGuard()
+	defer d.settled()
+	a.Change(func(f *fakeaudio.State) { f.Away = true })
+	d.start()
+	if d.starting.IsZero() || d.guard == nil || !strings.Contains(d.status().Problem, "PipeWire") {
+		t.Fatalf("gave up: %+v", d.status())
+	}
+	// It is back, but the start fails for another reason.
+	a.Change(func(f *fakeaudio.State) { f.Away = false })
+	a.Sink("speaker", 50, false)
+	d.starting = time.Now().Add(-time.Minute)
+	if err := os.RemoveAll(d.dirs.Profiles() + "/soft"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // the guard
+	d.start()
+	if !d.starting.IsZero() || d.guard != nil || d.status().Problem == "" {
+		t.Errorf("tries without end: %+v", d.status())
+	}
+	a.Expect("gave up", "speaker 50% muted")
+}
+
+func TestWaitingSaysWhereTheSoundGoes(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("other", 50, false)
+	d := newDaemon(t)
+	d.saved.Active, d.starting = &Ref{"soft", 1}, time.Now()
+	for _, c := range []struct {
+		muted, byUs bool
+		want        string
+	}{{false, false, "sound plays on other, without the filters"}, {true, false, "other is muted"}, {true, true, "other is muted for safety"}} {
+		a.Set("other", 50, c.muted)
+		if c.byUs {
+			if err := os.WriteFile(filepath.Join(d.dirs.State, "muted-output"), []byte("other"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s := d.status(); !strings.Contains(s.Meanwhile, c.want) {
+			t.Errorf("muted %v, by us %v: %q", c.muted, c.byUs, s.Meanwhile)
+		}
+	}
+}
+
+// A window of another version may look, and switch, but not more.
+func TestOtherVersionsAreTold(t *testing.T) {
+	fakeaudio.New(t)
+	d := newDaemon(t)
+	for body, want := range map[string]string{`{"op":"status"}`: "", `{"op":"off","louder":true}`: "another version", `{"op":"off","version":2}`: ""} {
+		ours, theirs := net.Pipe()
+		go d.serve(theirs)
+		_, _ = ours.Write([]byte(body + "\n"))
+		var r Response
+		if err := json.NewDecoder(ours).Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(r.Error, want) || (want == "") != (r.Error == "") || r.Version != Protocol {
+			t.Errorf("%s: %+v", body, r)
+		}
+	}
+}
+
+// Looking costs no commands while the filters run.
+func TestStatusWhileRunningAsksNothing(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("speaker", 50, false)
+	a.Change(func(f *fakeaudio.State) { f.Calls = 0 })
+	Status{Status: session.Status{State: session.Running}}.explained()
+	a.Change(func(f *fakeaudio.State) {
+		if f.Calls != 0 {
+			t.Errorf("%d commands", f.Calls)
+		}
+	})
+}
+
+func TestOffIsMutedWithoutAnAnswer(t *testing.T) {
+	question := Response{Confirm: "x", Louder: Louder{Sound: 10}}
+	for name, c := range map[string]struct {
+		question Response
+		unknown  error
+		quiet    bool
+		asks     bool
+		loud     bool
+	}{
+		"louder":              {question, nil, false, true, true},
+		"not louder":          {Response{}, nil, false, false, true},
+		"removal, louder":     {question, nil, true, false, false},
+		"removal, not louder": {Response{}, nil, true, false, true},
+		"figure not known":    {Response{}, os.ErrDeadlineExceeded, false, false, false},
+	} {
+		if r, loud := mayBeLoud(c.question, c.unknown, c.quiet); loud != c.loud || (r.Confirm != "") != c.asks {
+			t.Errorf("%s: %v, %+v", name, loud, r)
+		}
+	}
+}
+
+func TestGuardEndsWithTheAttempts(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("speaker", 50, true)
+	d := newDaemon(t)
+	d.starting, d.guard = time.Now(), system.StartGuard()
+	time.Sleep(100 * time.Millisecond)
+	d.settled()
+	a.Sink("dac", 50, false)
+	a.Change(func(f *fakeaudio.State) { f.Default = "dac" })
+	time.Sleep(300 * time.Millisecond)
+	a.Expect("the user decided", "dac 50%")
 }

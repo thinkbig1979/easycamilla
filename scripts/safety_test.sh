@@ -18,6 +18,10 @@ trap 'rm -rf "$work"' EXIT
 chmod 755 "$work"
 mkdir "$work/app" "$work/out"
 if [ -n "${BIN:-}" ]; then cp "$BIN" "$work/app/easycamilla"; else CGO_ENABLED=0 go build -o "$work/app/easycamilla" ./cmd/easycamilla; fi
+CGO_ENABLED=0 go test -c -o "$work/app/session.test" ./internal/session
+# The first release, for an upgrade while its background process runs.
+mkdir "$work/app/old" "$work/src"
+if git archive 4ae820c 2>/dev/null | tar -x -C "$work/src" 2>/dev/null; then (cd "$work/src" && CGO_ENABLED=0 go build -o "$work/app/old/easycamilla" ./cmd/easycamilla); fi
 cat > "$work/one" <<'END'
 #!/bin/sh
 # one <work> <repository> <case>
@@ -28,10 +32,14 @@ start=$(date +%s)
 timeout 100 docker run --rm --init -u $user --cap-add $allow --memory 1g --memory-swap 1g --cpus 2 --pids-limit 400 -v "$1/app:/app:ro" \
 	-v "$2/scripts/safety:/safety:ro" -v "$2/packaging:/packaging:ro" easycamilla-safety python3 -u /safety/cases.py "$3" > "$1/out/$3" 2>&1
 code=$?
-[ $code = 0 ] && echo "PASS  $3 ($(($(date +%s) - start)) s)" || { touch "$1/failed"; echo "FAIL  $3 (exit $code)"; }
+case $code in
+0) echo "PASS  $3 ($(($(date +%s) - start)) s)" ;;
+77) echo "SKIP  $3: $(tail -1 "$1/out/$3")"; touch "$1/skipped"; exit 0 ;;
+*) touch "$1/failed"; echo "FAIL  $3 (exit $code)" ;;
+esac
 [ $code = 0 ] && [ -z "${VERBOSE:-}" ] || sed 's/^/      /' "$1/out/$3"
 END
 [ $# -gt 0 ] || set -- $(python3 scripts/safety/cases.py)
 printf '%s\n' "$@" | xargs -P "${JOBS:-6}" -I{} sh "$work/one" "$work" "$PWD" {}
 [ ! -e "$work/failed" ] || { echo "FAILED"; exit 1; }
-echo "all passed"
+[ ! -e "$work/skipped" ] && echo "all passed" || echo "passed, but not all cases ran"

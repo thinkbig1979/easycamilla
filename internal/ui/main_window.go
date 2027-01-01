@@ -224,6 +224,9 @@ func (m Main) notice() gowaku.Widget {
 		b.Message = "Your normal output may be muted for safety. Turn the volume down, unmute it in the sound settings, or apply a profile again. " + s.Problem
 	case s.State == session.Waiting:
 		b.Title, b.Message = out+" is not connected", "Connect it again and the sound continues, or choose another output."
+		if s.Meanwhile != "" {
+			b.Title, b.Message = "You are not hearing the filters", "They come on when "+out+" is connected. "+s.Meanwhile
+		}
 		b.Action, b.OnAction = "Choose", m.Actions.Output
 	case s.State == session.Running && !s.InUse:
 		b.Title, b.Message = "You are not hearing the filters", "Choose EasyCamilla as the output in the sound settings."
@@ -303,7 +306,9 @@ func (m Main) header(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 	case s.State == session.Running:
 		state, color = "Running", c.Success
 	case s.State == session.Waiting:
-		state, color = "Waiting for the output", c.Warning
+		if state, color = "Waiting for the output", c.Warning; s.Meanwhile != "" {
+			state = "Waiting, no filters"
+		}
 	}
 	if m.State.Busy != "" {
 		state, color = m.State.Busy+"...", c.AccentInk

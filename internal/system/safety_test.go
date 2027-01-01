@@ -451,3 +451,30 @@ func TestGuardWaitsQuietlyAndIsThereAtOnce(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 	a.Expect("a quarter of a second after PipeWire is back", "speaker 50% muted")
 }
+
+// The guard saw the speaker as the default just before Activate released it.
+func TestGuardLeavesPlayersOfTheFiltersAlone(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, false)
+	a.route("", false)
+	a.Change(func(f *fakeaudio.State) { f.Default = "speaker" }) // PipeWire can report the old one for a moment
+	guardDefault(map[int]bool{})
+	a.Expect("the filters are on", "speaker 50%")
+}
+
+// A device that we muted takes over while the user has muted the sound: from
+// then on it is a mute of the user.
+func TestChangeToAnOutputThatWeMuted(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, false)
+	a.Sink("dac", 50, false)
+	r := a.route("", false)
+	a.ok(safeMute(r.Dir, "dac"))
+	a.Set(InputSink, 50, true)
+	a.ok(r.SyncVolume())
+	a.move(r, "dac")
+	a.Expect("changed", "dac 50% muted")
+	if names := mutedByUs(r.Dir); len(names) != 0 {
+		t.Errorf("counts as ours: %v", names)
+	}
+}
