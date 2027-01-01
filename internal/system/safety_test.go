@@ -202,6 +202,7 @@ func TestDeviceThatReturnsIsNotLouder(t *testing.T) {
 	a.Change(func(f *fakeaudio.State) { f.Add("speaker", 20, true) })
 	a.ok(r.Returned())
 	a.Expect("replugged, softer and muted", "speaker 20% muted", InputSink+" 20% muted")
+	r.since = time.Now().Add(-time.Minute)
 	a.Set("speaker", 60, false) // in the sound settings
 	a.ok(r.SyncVolume())
 	a.Expect("changed on the device by the user", "speaker 60%", InputSink+" 60%")
@@ -413,6 +414,10 @@ func TestQuickReplugAtTheSameVolume(t *testing.T) {
 	r := a.route("", false)
 	a.Change(func(f *fakeaudio.State) { f.Add("speaker", 30, false) })
 	a.ok(r.SyncVolume())
+	a.Set("speaker", 100, false)
+	a.ok(r.SyncVolume())
+	a.Expect("the device itself, a moment after it returned", "speaker 30%", InputSink+" 30%")
+	r.since = time.Now().Add(-time.Minute)
 	a.Set("speaker", 60, false) // in the sound settings
 	a.ok(r.SyncVolume())
 	a.Expect("the user raises the device after a replug", "speaker 60%")

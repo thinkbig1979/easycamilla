@@ -233,7 +233,7 @@ The previous profile stays one click away.
 
 **Nothing but a choice that the user confirmed, with the right figure, makes the sound louder or undoes a mute.** When in doubt, the sound is muted, with a message that says how to get it back.
 
-1. **A device that takes over the sound** gets the lowest volume of both, per channel, and is muted if either one is. This holds for a change of output, for turning the filters on on another device than the one that played, and for a device that was unplugged.
+1. **A device that takes over the sound** gets the lowest volume of both, per channel, and is muted if either one is. This holds for a change of output, for turning the filters on on another device than the one that played, and for a device that was unplugged. In the first 2 seconds after a device returns, a change on the device counts as its own, so it can only get softer.
 2. **An automatic start** (login, a restart of PipeWire, an output that connects later) looks at what the user hears at that moment:
    - Music plays on another output, and the app did not mute that output itself: rule 1. A player that is paused does not count.
    - Otherwise the chosen output keeps its own volume, but never above the last one it had with the filters on, and a mute from that time stays. So a laptop speaker that is always soft or muted does not do the same to a good DAC at each login.

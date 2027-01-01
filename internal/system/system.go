@@ -207,8 +207,9 @@ type Route struct {
 	Output   string `json:"output"`
 	Dir      string `json:"-"` // for files of this run, overwritten by the next
 	lock     *os.File
-	synced   level // of the virtual sink and the output, when they were last the same
-	index    int   // of the output at that time
+	synced   level     // of the virtual sink and the output, when they were last the same
+	index    int       // of the output at that time
+	since    time.Time // the output returned with that index; zero: it was never away
 }
 
 func (r *Route) save() error {
@@ -405,9 +406,9 @@ func (r *Route) SyncVolume() error {
 			return fmt.Errorf("cannot read the volume of %s", name)
 		}
 	}
+	r.seen(all[r.Output].index)
 	virtual, device := all[InputSink].level, all[r.Output].level
 	if virtual.equal(device) {
-		r.index = all[r.Output].index
 		return r.settle(device)
 	}
 	// The one that changed since the last time is what the user set.
@@ -417,14 +418,25 @@ func (r *Route) SyncVolume() error {
 		}
 		return r.settle(virtual)
 	}
-	// Or the device was away for a moment, and has another volume now.
-	if all[r.Output].index != r.index {
+	// Or the device was away, and sets its own volume now.
+	if time.Since(r.since) < ownVolume {
 		return r.Returned()
 	}
 	if err := setLevel(InputSink, device); err != nil {
 		return err
 	}
 	return r.settle(device)
+}
+
+// ownVolume is how long after its return a change of volume on the device is
+// that of the device, and not of the user. It can only make the sound softer.
+const ownVolume = 2 * time.Second
+
+// seen notices by its index that the output was away.
+func (r *Route) seen(index int) {
+	if index != r.index {
+		r.index, r.since = index, time.Now()
+	}
 }
 
 // Returned gives a device that was away the volume from before, or its own if
@@ -444,6 +456,7 @@ func (r *Route) take(before level) error {
 	if err != nil {
 		return err
 	}
+	r.seen(all[r.Output].index)
 	device, err := ownLevel(r.Dir, r.Output)
 	if err != nil {
 		return err
@@ -456,7 +469,6 @@ func (r *Route) take(before level) error {
 	if err := setLevel(InputSink, device); err != nil {
 		return err
 	}
-	r.index = all[r.Output].index
 	return r.settle(device)
 }
 

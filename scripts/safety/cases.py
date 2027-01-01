@@ -805,7 +805,7 @@ def install_script_remove():
     out = r.stdout + r.stderr
     check("off fails: the program stays", r.returncode != 0 and os.path.exists(program), out)
     says("and it says so", out, "NOT removed")
-    os.remove(HOME + "/.config/systemd/user/easycamilla.service")  # start would need systemd
+    check("but it no longer starts at login", not os.path.exists(HOME + "/.config/systemd/user/easycamilla.service"))
     on("start")
     service_file()
     leave_twice_is_harmless(remove)
