@@ -1241,6 +1241,57 @@ def pipewire_restart_at_another_rate():
     same_sound("a state without a level", before, True)
 
 
+def off_while_it_waits(last, rate, *then):
+    """The DAC is unplugged at login. The filters wait, and are turned off. Then the DAC is back, as it was."""
+    audio.start()
+    sink("other", 50)
+    sink("dac", 50, audible=True)
+    prepare("dac")
+    force_rate(rate)
+    open("/tmp/up.txt", "w").write("GraphicEQ: 20 0; 23900 0; 30000 30; 48000 30\n")
+    app("import", "/tmp/up.txt")
+    on("-y", "apply", last)
+    player = tone()
+    before = max(sides("dac"))
+    player.kill()
+    stop("easycamilla", signal.SIGTERM)
+    audio.restart()
+    sink("other", 50)
+    login()
+    check("the filters wait", wait(lambda: "aiting for the output" in app("status")[1]), app("status")[1])
+    app("off")
+    sink("dac", audible=True)
+    check("the DAC is back, not muted", wait(lambda: level("dac") == (50, False)), level("dac"))
+    code, out = app(*then, answer="n\n")
+    says("it asks, with the real figure", out, "30 dB louder than the filters were the last time" if rate == 0 else "29 dB louder than the filters were the last time")
+    check("no answer: nothing is turned on", code == 1 and default() != VIRTUAL, out)
+    on("-y", *then)
+    tone()
+    now = max(sides("dac"))
+    check("the figure is right", abs(now - before - (30 if rate == 0 else 29)) < 1.5, f"{before:.1f} -> {now:.1f} dBFS")
+
+
+def off_while_waiting():
+    off_while_it_waits("up", 96000, "start")
+
+
+def off_while_waiting_other_profile():
+    off_while_it_waits("soft", 0, "apply", "room")
+
+
+def confirmed_off_asks_nothing_later():
+    """The user agreed to the original sound, and heard it. Then no profile is louder than that."""
+    before = boost_above_24_khz()
+    code, out = app("off", answer="y\n")
+    says("off asks", out, "about 30 dB louder")
+    force_rate(0)
+    on("start")
+    now = max(sides("speaker"))
+    check("the control: this start is louder than the filters were", now - before > 25, f"{before:.1f} -> {now:.1f} dBFS")
+    login_at(0)
+    same_sound("a login after that", now, False)
+
+
 def hostile_export():
     """An export that names a device, and one with names that a terminal would obey."""
     audio.start()
@@ -1269,7 +1320,7 @@ def hostile_export():
 
 
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, hostile_export, login_at_another_rate, pipewire_restart_at_another_rate, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, hostile_export, login_at_another_rate, off_while_waiting, off_while_waiting_other_profile, confirmed_off_asks_nothing_later, pipewire_restart_at_another_rate, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

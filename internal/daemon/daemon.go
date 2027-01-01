@@ -65,8 +65,10 @@ type saved struct {
 	Off      bool   `json:"off"`    // do not start it by itself
 	Previous *Ref   `json:"previous"`
 	Problem  string `json:"problem,omitempty"` // why the last session ended
-	// Level is what the filters played last, as loaded.level. An automatic start
-	// is not louder. Empty: of a version that did not store it.
+	// Level is what the filters played last, as loaded.level, or 0 if the user
+	// turned them off and agreed to the louder original sound. An automatic start
+	// is not louder, and a start by hand asks. Empty: of a version that did not
+	// store it.
 	Level *float64 `json:"level,omitempty"`
 }
 
@@ -208,7 +210,7 @@ func (d *daemon) hold(next *loaded) {
 
 // HeldText explains Status.Held.
 func HeldText(db float64) string {
-	return fmt.Sprintf("The sound is kept %.0f dB softer. At this sample rate the filters would be louder than the last time, and they came on by themselves.", db)
+	return fmt.Sprintf("The sound is kept %.0f dB softer. The filters came on by themselves, and would be louder than the last time.", db)
 }
 
 type daemon struct {
@@ -722,7 +724,7 @@ func (d *daemon) use(next *loaded, confirmed *Louder, auto bool) (r Response, er
 			}
 		}
 	} else if !auto && d.saved.Level != nil {
-		if up := next.level() - *d.saved.Level; up > loudnessStep && d.silentSince() {
+		if up := next.level() - *d.saved.Level; up > loudnessStep {
 			need.Sound, question = up, fmt.Sprintf("%s is about %.0f dB louder than the filters were the last time.", name, up)
 		}
 	}
@@ -808,13 +810,6 @@ func (d *daemon) play(next *loaded, auto bool, sound func() error, after ...func
 		err = errors.Join(err, f())
 	}
 	return errors.Join(err, writeJSON(d.dirs.saved(), d.saved))
-}
-
-// silentSince reports whether the filters are the last thing that players were
-// heard through: an automatic start waits, or we muted the output.
-func (d *daemon) silentSince() bool {
-	why, _ := system.FindSilence()
-	return !d.starting.IsZero() || why != system.Silence{}
 }
 
 // jump is how much louder bypass is than with matched loudness, in dB.
@@ -910,6 +905,12 @@ func mayBeLoud(question Response, unknown error, quiet bool) (Response, bool) {
 	return question, true
 }
 
+// heardOriginal reports whether an off gave the user the louder original sound,
+// after a yes to this question. Empty: there was nothing to ask.
+func heardOriginal(question Response, loud bool, muted string, err error) bool {
+	return question.Confirm != "" && loud && muted == "" && err == nil
+}
+
 // off restores the normal sound. quiet mutes it where off would ask.
 func (d *daemon) off(confirmed *Louder, quiet bool) (r Response, err error) {
 	if d.sess == nil {
@@ -917,9 +918,10 @@ func (d *daemon) off(confirmed *Louder, quiet bool) (r Response, err error) {
 		d.settled()
 		return r, writeJSON(d.dirs.saved(), d.saved)
 	}
-	loud := true
+	loud, question := true, Response{}
 	if d.sess.Status().InUse {
 		device, err := d.sess.Louder()
+		question = askOff(-d.active.level(), device, nil)
 		if r, loud = mayBeLoud(askOff(-d.active.level(), device, confirmed), err, quiet); r.Confirm != "" {
 			return r, nil
 		}
@@ -927,6 +929,9 @@ func (d *daemon) off(confirmed *Louder, quiet bool) (r Response, err error) {
 	r.Muted, err = d.sess.Stop(loud)
 	d.sess, d.active = nil, nil
 	d.saved.Off = true
+	if heardOriginal(question, loud, r.Muted, err) {
+		d.saved.Level = new(float64)
+	}
 	return r, errors.Join(err, writeJSON(d.dirs.saved(), d.saved))
 }
 

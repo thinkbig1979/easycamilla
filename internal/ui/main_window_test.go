@@ -72,7 +72,7 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 			s.Status.State, s.Status.Path, s.Status.Meanwhile = session.Waiting, "", "Until then, sound plays on HDMI, without the filters."
 		}), false, []string{"Waiting, no filters", "You are not hearing the filters", "sound plays on HDMI", "Turn off"}, "Space"},
 		"open-port":      {change(func(s *State) { s.Status.Open = "pidfd_getfd: operation not permitted" }), false, []string{"CamillaDSP is open to other programs", "write files in your name", "Details"}, ""},
-		"held":           {change(func(s *State) { s.Status.Held = 17 }), false, []string{"Softer than usual", "kept 17 dB softer", "Normal level"}, ""},
+		"held":           {change(func(s *State) { s.Status.Held = 17 }), false, []string{"Softer than usual", "kept 17 dB softer. The filters came on by themselves, and would be louder than the last time.", "Normal level"}, ""},
 		"volume-refused": {change(func(s *State) { s.Status.VolumeProblem = "the mute of speaker could not be changed" }), false, []string{"Speaker does not take your volume or mute", "The sound may still play"}, ""},
 		"old-version": {change(func(s *State) {
 			s.Library[0].Current, s.Library[0].Versions = 2, []library.Version{{Number: 1, Rate: 48000, Channels: 2}, {Number: 2, Rate: 48000, Channels: 2}}

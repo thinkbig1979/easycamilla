@@ -278,7 +278,7 @@ func TestIncludeStaysInTheFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for name, want := range map[string]string{"a.txt": "outside the folder", "b.txt": "outside the folder", "c.txt": "", "d.txt": "includes itself"} {
+	for name, want := range map[string]string{"a.txt": "link.txt is outside the folder of the text file: it is a link that leads out of it, or that has a full path. Put the file itself in the folder", "b.txt": "outside the folder", "c.txt": "", "d.txt": "includes itself"} {
 		b, err := Open(Source{Paths: in(dir, name)})
 		if want == "" && (err != nil || !slices.Equal(names(b), []string{"c.txt", "inside.txt"})) || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", name, err, want)

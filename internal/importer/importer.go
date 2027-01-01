@@ -167,7 +167,7 @@ func load(path string) (p *Profile, files []Original, err error) {
 					if !ok {
 						data, err := readIn(dir, file, maxWavBytes)
 						if errors.Is(err, errOutside) {
-							return nil, nil, fmt.Errorf("%s is outside the folder of the export", clean(q.Filename))
+							return nil, nil, outside(q.Filename, "the export", err)
 						} else if err != nil {
 							return nil, nil, fmt.Errorf("filter %q: %w", name, err)
 						}

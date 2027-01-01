@@ -941,12 +941,20 @@ func beside(dir, name string, text bool) (o Original, err error) {
 	if errors.Is(err, os.ErrNotExist) {
 		err = fmt.Errorf("%s does not exist in the folder of the text file", clean(name))
 	} else if errors.Is(err, errOutside) {
-		err = fmt.Errorf("%s is outside the folder of the text file", clean(name))
+		err = outside(name, "the text file", err)
 	}
 	return o, err
 }
 
-var errOutside = errors.New("outside the folder")
+var (
+	errOutside = errors.New("outside the folder")
+	errLink    = fmt.Errorf("%w: it is a link that leads out of it, or that has a full path. Put the file itself in the folder", errOutside)
+)
+
+// outside is errOutside or errLink for the user.
+func outside(name, of string, err error) error {
+	return fmt.Errorf("%s is outside the folder of %s%s", clean(name), of, strings.TrimPrefix(err.Error(), errOutside.Error()))
+}
 
 // readIn reads a file in a folder or below it. The system itself refuses a path
 // that leaves the folder, also through a symbolic link.
@@ -961,7 +969,7 @@ func readIn(dir, name string, limit int64) ([]byte, error) {
 	defer root.Close()
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil && strings.Contains(err.Error(), "escapes") {
-		return nil, errOutside
+		return nil, errLink
 	} else if err != nil {
 		return nil, err
 	}

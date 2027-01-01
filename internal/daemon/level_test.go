@@ -174,36 +174,106 @@ func TestHoldCountsEverywhere(t *testing.T) {
 	}
 }
 
-// Players are silent while an automatic start waits, and after a crash. What
-// they played last is still what counts.
-func TestApplyAfterSilenceAsks(t *testing.T) {
+// Without running filters, a start by hand compares with what they played last.
+func TestStartByHandComparesWithTheLastLevel(t *testing.T) {
 	a := fakeaudio.New(t)
 	a.Sink("speaker", 50, false)
 	d := newDaemon(t)
-	level := -20.
-	d.saved.Active, d.saved.Level = &Ref{"soft", 1}, &level
 	use := func() Response {
-		next, err := load(d.lib, Ref{"medium", 1}, 48000)
+		t.Helper()
+		next, err := load(d.lib, Ref{"medium", 1}, 48000) // -6 dB
 		if err != nil {
 			t.Fatal(err)
 		}
 		r, _ := d.use(next, nil, false)
 		return r
 	}
-	if r := use(); r.Confirm != "" {
-		t.Errorf("turned off by the user, unfiltered sound is louder: %q", r.Confirm)
+	asks := func(when string) {
+		t.Helper()
+		if r := use(); !strings.Contains(r.Confirm, "medium is about 14 dB louder than the filters were the last time") || math.Abs(r.Louder.Sound-13.98) > .01 {
+			t.Errorf("%s: %+v", when, r)
+		}
 	}
+	level := -20.
+	d.saved.Active, d.saved.Level = &Ref{"soft", 1}, &level
+	asks("the filters are off")
 	d.starting = time.Now()
-	if r := use(); !strings.Contains(r.Confirm, "medium is about 14 dB louder than the filters were the last time") {
-		t.Errorf("waiting: %q", r.Confirm)
+	asks("an automatic start waits")
+	// Nobody heard anything louder, so this changes nothing.
+	if r, err := d.off(nil, false); err != nil || r.Confirm != "" || !d.saved.Off || !d.starting.IsZero() {
+		t.Fatalf("off while it waits: %+v, %v", r, err)
 	}
-	d.starting = time.Time{}
-	a.Set("speaker", 50, true)
-	if err := os.WriteFile(filepath.Join(d.dirs.State, "muted-output"), []byte("speaker"), 0o600); err != nil {
+	asks("turned off while it waited")
+	d = d.reread(t)
+	asks("and in the next process")
+	// The user agreed to the original sound, and heard it.
+	d.saved.Level = new(float64)
+	if r := use(); r.Confirm != "" {
+		t.Errorf("after the original sound: %q", r.Confirm)
+	}
+	d.saved.Active, d.saved.Level = nil, nil
+	if r := use(); r.Confirm != "" {
+		t.Errorf("the first profile: %q", r.Confirm)
+	}
+}
+
+// Only if the user agreed to the louder original sound, and got it.
+func TestOffThatWasHeard(t *testing.T) {
+	question := askOff(20, 0, nil)
+	for name, c := range map[string]struct {
+		question Response
+		loud     bool
+		muted    string
+		err      error
+		want     bool
+	}{
+		"confirmed":           {question, true, "", nil, true},
+		"not louder":          {askOff(.5, 0, nil), true, "", nil, false},
+		"a softer output":     {askOff(10, -18, nil), true, "", nil, false},
+		"quiet, or not known": {question, false, "", nil, false},
+		"muted":               {question, true, "speaker", nil, false},
+		"failed":              {question, true, "", os.ErrDeadlineExceeded, false},
+	} {
+		if got := heardOriginal(c.question, c.loud, c.muted, c.err); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// An automatic start uses the hold, and does not start if it cannot know it.
+func TestAutomaticStartHolds(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("speaker", 50, false)
+	d := newDaemon(t)
+	level := -20.
+	d.saved.Active, d.saved.Level = &Ref{"medium", 1}, &level
+	next, err := load(d.lib, Ref{"medium", 1}, 48000)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if r := use(); !strings.Contains(r.Confirm, "14 dB louder") {
-		t.Errorf("muted by us: %q", r.Confirm)
+	if _, err := d.use(next, nil, true); err == nil || math.Abs(next.level()+20) > 1e-9 || math.Abs(next.held-13.98) > .01 {
+		t.Errorf("level %v, held %v, %v", next.level(), next.held, err)
+	}
+	// Filters for 96 kHz are there, but those of the import cannot be read, and
+	// the state has no level.
+	a.Change(func(s *fakeaudio.State) { s.Rate = 96000 })
+	if _, err := load(d.lib, Ref{"medium", 1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(d.dirs.Profiles(), "medium", "profile.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(b), `"file": "x.yml"`, `"file": "gone.yml"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(d.lib, Ref{"medium", 1}, 0); err != nil {
+		t.Fatalf("control: the filters for 96 kHz: %v", err)
+	}
+	d.saved.Level, d.starting = nil, time.Now().Add(-time.Hour)
+	if d.startOnce(); !strings.Contains(d.saved.Problem, "not known how loud") {
+		t.Errorf("%q", d.saved.Problem)
 	}
 }
 

@@ -60,7 +60,7 @@ func TestExportHasLimits(t *testing.T) {
 	}{
 		"a device":              {map[string][]byte{"r.yml": yml("/dev/zero")}, "/dev/zero by its full path"},
 		"a pipe":                {map[string][]byte{"r.yml": yml("pipe.wav")}, "pipe.wav is not a file"},
-		"a link to a device":    {map[string][]byte{"r.yml": yml("zero.wav")}, "zero.wav is outside the folder"},
+		"a link to a device":    {map[string][]byte{"r.yml": yml("zero.wav")}, "zero.wav is outside the folder of the export: it is a link that leads out of it, or that has a full path. Put the file itself in the folder"},
 		"a link to another one": {map[string][]byte{"r.yml": yml("link.wav")}, "link.wav is outside the folder"},
 		"above the folder":      {map[string][]byte{"r.yml": yml("../x.wav")}, "../x.wav is outside the folder"},
 		"too large":             {map[string][]byte{"r.yml": yml("a.wav"), "a.wav": big(maxWavBytes + 1)}, "a.wav is too large"},
@@ -226,6 +226,20 @@ func TestLookAlikes(t *testing.T) {
 	}
 	if got := Labels([]string{"a\x01.wav", "a.wav"}); !slices.Equal(got, []string{"a.wav (1)", "a.wav (2)"}) {
 		t.Errorf("%q", got)
+	}
+}
+
+// The real name goes first. Names of files cannot collide with a label, because
+// they end in .wav or .txt. This one is made for it: it is shown without its end,
+// as the other one, and its real name is the label of the other one.
+func TestRealNameBeforeLabel(t *testing.T) {
+	shown := strings.Repeat("x", 60) + "...)" + strings.Repeat(" (1)", 14)
+	sides := []string{shown, shown + " (1)"}
+	if got := Labels(sides); got[0] != sides[1] {
+		t.Fatalf("control: %q", got)
+	}
+	if swap, _, err := whichIsLeft(sides, sides, sides[1]); err != nil || !swap {
+		t.Errorf("the label counts first: %v", err)
 	}
 }
 
