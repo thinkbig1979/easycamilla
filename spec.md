@@ -35,7 +35,7 @@ Anyone with a recent Linux desktop, not one particular computer. So:
 - Requirements: PipeWire with WirePlumber and pipewire-pulse, the commands `pactl` (16 or later), `pacat`, `pw-link` and `pw-metadata`, the PipeWire build of CamillaDSP, and a stereo output. systemd only for starting at login, Vulkan only for the window.
 - `easycamilla doctor` checks the requirements of the filters and says how to fix each one. The first-run setup shows the same list.
 - Builds for amd64 and arm64.
-- Before a public release: test the window on GNOME and KDE, and the sound on 44.1 and 96 kHz systems and on arm64. Choose a licence, and set `MAINTAINER` (name and email) for the packages.
+- Before a public release: test the window on GNOME and KDE, and the sound on 44.1 and 96 kHz systems and on arm64. The licence is MIT. Set `MAINTAINER` (name and email) for the packages.
 
 ## 2. What Cavern exports
 

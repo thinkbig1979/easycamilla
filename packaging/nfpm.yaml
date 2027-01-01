@@ -7,6 +7,8 @@ umask: 0o022
 section: sound
 priority: optional
 maintainer: ${MAINTAINER}
+license: MIT
+homepage: https://github.com/thinkbig1979/easycamilla
 description: |
   Room correction from Cavern, with CamillaDSP
   Imports the filters that Cavern QuickEQ exports for CamillaDSP, applies them
@@ -28,6 +30,7 @@ contents:
   - {src: packaging/icons/64.png, dst: /usr/share/icons/hicolor/64x64/apps/easycamilla.png}
   - {src: packaging/icons/128.png, dst: /usr/share/icons/hicolor/128x128/apps/easycamilla.png}
   - {src: packaging/icons/256.png, dst: /usr/share/icons/hicolor/256x256/apps/easycamilla.png}
+  - {src: LICENSE, dst: /usr/share/doc/easycamilla/LICENSE}
   - {src: dist/build/THIRD_PARTY_LICENSES.txt, dst: /usr/share/doc/easycamilla/THIRD_PARTY_LICENSES.txt}
 overrides:
   deb:

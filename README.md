@@ -1,32 +1,85 @@
 # EasyCamilla
 
-Use the room correction that [Cavern QuickEQ](https://github.com/VoidXH/Cavern) makes with [CamillaDSP](https://github.com/HEnquist/camilladsp) on Linux. Import the export, apply it, and press Space to hear the sound with and without the filters at the same loudness.
+![AI-assisted: Claude Code](https://img.shields.io/badge/AI--assisted-Claude%20Code-D97757) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+You measured your room with [Cavern QuickEQ](https://github.com/VoidXH/Cavern) and it gave you a folder of filters for [CamillaDSP](https://github.com/HEnquist/camilladsp). EasyCamilla puts those filters to work on a Linux desktop, without you writing a configuration file. Drop the folder on the window and choose "Import and apply". Then press Space to hear what the filters do.
 
 ![The main window, with the filters on](Supporting-Docs/screenshots/on.png)
 
-EasyCamilla is an independent project, not part of Cavern or CamillaDSP. It is new and has been used on one computer so far, so keep the volume low the first time.
+Both sides of the comparison play equally loud. Correction filters usually make the sound softer, and the louder version tends to win a listening test even when it isn't better.
+
+The filters work on everything your computer plays, and they stay on when you close the window. Your volume keys keep working. If turning something off would make the sound much louder, EasyCamilla asks first.
+
+> **AI disclosure.** Claude Code, Anthropic's AI coding assistant, wrote most of this project. A person directed the work, made the design decisions and listened to the result on one laptop. The code has unit tests and live audio tests, but it is young. Keep the volume low the first time.
+
+EasyCamilla is an independent project. It is not part of Cavern or CamillaDSP.
+
+## What it can't do
+
+- It plays stereo only. Surround exports are refused.
+- It reads the CamillaDSP export from Cavern, which contains FIR filters. PEQ exports for Equalizer APO don't work yet.
+- The filters must have the sample rate of your audio system, usually 48 kHz. Set that in Cavern before you export.
+- It doesn't measure rooms or edit filters. Cavern does the first, and [CamillaGUI](https://github.com/HEnquist/camillagui-backend) is the tool for the second.
+- Sound arrives about a tenth of a second later. You won't notice with music, but you might with video or games.
 
 ## Install
 
-You need a recent Linux desktop with PipeWire, and a stereo output. There are no downloads yet. Build the packages with `scripts/package.sh` (this needs Go), then choose the file for your system from `dist/`:
+You need a recent Linux desktop with PipeWire and working Vulkan graphics. The filters have run on Ubuntu 24.04, Debian 13, Fedora and Arch. The window has only been tried on Debian with Cinnamon.
+
+There are no downloads yet, so you have to build the packages yourself. With [Go](https://go.dev/dl/) installed:
+
+```sh
+git clone https://github.com/thinkbig1979/easycamilla
+cd easycamilla
+scripts/package.sh
+cd dist
+```
+
+Then install the one for your system:
 
 | System | Command |
 | --- | --- |
 | Ubuntu, Debian, Mint | `sudo apt install ./easycamilla_0.1.0_amd64.deb` |
 | Fedora | `sudo dnf install ./easycamilla-0.1.0-1.x86_64.rpm` |
 | Arch | `sudo pacman -U easycamilla-0.1.0-1-x86_64.pkg.tar.zst` |
-| Other, or without a password | Unpack `easycamilla-0.1.0-linux-amd64.tar.gz` and run `./install.sh` |
+| Anything else | Unpack `easycamilla-0.1.0-linux-amd64.tar.gz` and run `./install.sh`. No password needed, and `./install.sh --remove` takes it out again. |
 
-Open EasyCamilla from the menu. If CamillaDSP is missing, it offers to download the tested version. `easycamilla help` lists the commands.
+There are arm64 packages too, but nobody has run them yet.
+
+Open EasyCamilla from your menu. If you don't have CamillaDSP, it offers to download the version it was tested with (4.1.3) from the CamillaDSP releases page.
+
+## Use
+
+1. In Cavern QuickEQ, export your filters for CamillaDSP. You get a `.yml` file and one WAV file per channel. Keep them together in one folder.
+2. Drop that folder on the window, or press Ctrl+O and choose the `.yml` file. EasyCamilla keeps its own copy.
+3. Choose "Import and apply", and play some music.
+
+Space switches between the filters and the original sound. F1 shows the other keys. To have your last profile come on when you log in, open Setup at the bottom of the window.
+
+Everything also works from a terminal: see `easycamilla help`. `easycamilla toggle` is handy for a keyboard shortcut of your desktop.
+
+## No sound?
+
+EasyCamilla mutes your normal output when something goes wrong, because the unfiltered sound can be a lot louder. Turn the volume down, then unmute it in your sound settings.
+
+If that doesn't help, `easycamilla restore` puts your original output back, and `easycamilla doctor` checks whether your computer has everything it needs.
 
 ## Development
 
-| Task | Command |
-| --- | --- |
-| Build | `go build -o bin/easycamilla ./cmd/easycamilla` |
-| Unit tests | `go test ./...` |
-| Live tests, without sound | `scripts/live_test.py sound\|recovery\|window <Cavern export folder>` |
-| Packages | `scripts/package.sh` |
-| Test a package in a clean system | `scripts/distro_test.sh ubuntu:24.04 <Cavern export folder>` |
+```sh
+go build -o bin/easycamilla ./cmd/easycamilla
+go test ./...
+```
 
-The design is in [spec.md](spec.md).
+The live tests run the real app on virtual outputs, so you hear nothing. They do move your default output for about a minute, and refuse to start while something is playing. They need a Cavern export, and Python with numpy, scipy, PyYAML and websockets:
+
+```sh
+scripts/live_test.py sound <export folder>      # also: recovery, window
+scripts/distro_test.sh ubuntu:24.04 <export folder>   # a package, in Docker
+```
+
+[spec.md](spec.md) explains the design and the measurements behind it.
+
+## License
+
+[MIT](LICENSE). The packages list the licences of the libraries inside.

@@ -34,7 +34,7 @@ build() {
 	done
 	name="easycamilla-$VERSION-linux-$ARCH"
 	mkdir "dist/build/$name"
-	cp -r "dist/build/$ARCH/easycamilla" packaging/install.sh packaging/easycamilla.desktop packaging/easycamilla.svg packaging/icons dist/build/THIRD_PARTY_LICENSES.txt "dist/build/$name/"
+	cp -r "dist/build/$ARCH/easycamilla" packaging/install.sh packaging/easycamilla.desktop packaging/easycamilla.svg packaging/icons LICENSE dist/build/THIRD_PARTY_LICENSES.txt "dist/build/$name/"
 	tar -C dist/build --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
 }
 build amd64 & one=$!
