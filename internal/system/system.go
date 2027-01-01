@@ -829,6 +829,14 @@ func (r *Route) Activate(auto bool) error {
 	known := last.Output == r.Output && len(last.Volume) > 0
 	if auto && known {
 		target = quietest(target, level{last.Volume, last.Mute})
+	} else if auto && last.Output == "" {
+		// The filters were on, but no volume was saved: that was version 0.1.0,
+		// which applied the volume twice. Keep the sound that the user heard.
+		heard := level{mute: target.mute}
+		for _, v := range target.volume {
+			heard.volume = append(heard.volume, int(int64(v)*int64(v)/65536))
+		}
+		target = quietest(target, heard)
 	}
 	if other, ok := all[r.Previous]; ok && r.Previous != r.Output {
 		previous, err := ownLevel(r.Dir, r.Previous)

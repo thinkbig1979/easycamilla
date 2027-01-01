@@ -238,6 +238,7 @@ The previous profile stays one click away.
    - Music plays on another output, and the app did not mute that output itself: rule 1. A player that is paused does not count.
    - Otherwise the chosen output keeps its own volume, but never above the last one it had with the filters on, and a mute from that time stays. So a laptop speaker that is always soft or muted does not do the same to a good DAC at each login.
    - An output that has no last volume yet, such as one that was chosen while the filters were off, takes the lowest volume of both.
+   - The first one after version 0.1.0 lowers the volume to what was heard: that version applied the volume twice, so 50% sounded like 25%. This happens once.
 3. **A confirmation is for one figure.** If the sound would get more than 1 dB louder than the question said, because something changed meanwhile, the app asks again.
 4. **A mute by the app** is lifted when the filters are on again. Once the user unmutes the output, a later mute is theirs and stays. The app notices this while it runs, its window is open, or a command is used.
 5. **A volume or mute that the output refuses** is tried again every second, and shown until it works.

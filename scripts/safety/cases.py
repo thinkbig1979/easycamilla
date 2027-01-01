@@ -375,21 +375,32 @@ def pipewire_away_for_long():
 
 
 def old_background_process():
-    """0.1.0 turned the filters on, then the package was upgraded. That process knows other requests."""
+    """0.1.0 turned the filters on, then the package was upgraded. That process knows other requests,
+    and it applied the volume twice: 50% sounded like 25%."""
     old = "/app/old/easycamilla"
     if not os.path.exists(old):
         print("the build of 0.1.0 is missing")
         sys.exit(77)
-    prepare(speaker=50)
+    audio.start()
+    sink("speaker", 50, audible=True)
+    prepare("speaker")
+    tone()
 
     def started():
         stop("easycamilla", signal.SIGTERM)
+        for f in glob.glob(STATE + "/last-volume.json"):  # 0.1.0 has no such file
+            os.remove(f)
         put("speaker", 50)
         sp.run([old, "-y", "apply", "room"], env=ENV, capture_output=True)
         check("0.1.0 has the filters on", default() == VIRTUAL and os.readlink(f"/proc/{pids('easycamilla')[0]}/exe") == old)
         return pids("easycamilla")[0]
 
+    def as_loud(name):
+        now = loudness("speaker")
+        check(name, abs(now - before) < 1, f"{before:.1f} dBFS, now {now:.1f}")
+
     first = started()
+    before = loudness("speaker")
     code, out = app("status")
     says("looking: status", out, "FILTERS ON", "Room")
     app("list")
@@ -398,10 +409,17 @@ def old_background_process():
     code, out = app("off")
     says("off asks", out, "10 dB louder", "cancelled")
     check("another process has the filters on now", first not in pids("easycamilla") and default() == VIRTUAL, default())
-    is_level("at the same volume", "speaker", 50)
+    as_loud("as loud as before")
+    is_level("because the speaker has the volume that was heard", "speaker", 25)
     app("-y", "off")
     check("off works", default() == "speaker", default())
-    is_level("the volume is as it was", "speaker", 50)
+    is_level("the volume stays", "speaker", 25)
+    started()
+    for name in ("after an upgrade and a login, as loud as before", "and after the next login"):
+        stop("easycamilla", signal.SIGTERM)
+        login()
+        check("login: the filters of the new version are on", wait(lambda: default() == VIRTUAL) and os.readlink(f"/proc/{pids('easycamilla')[0]}/exe") != old)
+        as_loud(name)
     started()
     code, out = app("-y", "apply", "soft")
     says("apply works", out, "FILTERS ON", "Soft")
@@ -446,6 +464,13 @@ class Recording:
         b = b[b.index(b"data") + 8 :]
         x = struct.unpack(f"<{len(b) // 4}f", b[: len(b) // 4 * 4])[::2]
         return [20 * math.log10(max(max(map(abs, x[i : i + 480])), 1e-6)) for i in range(0, len(x) - 480, 480)]
+
+
+def loudness(name):
+    time.sleep(0.6)
+    r = Recording(name)
+    time.sleep(0.3)
+    return max(r.peaks()[-20:])
 
 
 def heard(name, rec, limit, silent_after=False, sound=True):
@@ -509,12 +534,6 @@ def the_figure_is_what_you_hear():
     sh("pactl", "set-default-sink", "speaker")
     put("dac", 100)
     tone()
-
-    def loudness(name):
-        time.sleep(0.6)
-        r = Recording(name)
-        time.sleep(0.3)
-        return max(r.peaks()[-20:])
 
     def measure(what, name, percent):
         is_level(what, name, percent)

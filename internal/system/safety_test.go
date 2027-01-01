@@ -102,6 +102,26 @@ func TestStartOnAnotherOutputIsNotLouder(t *testing.T) {
 }
 
 // At login, or after a restart of PipeWire, another output can be the default.
+// 0.1.0 applied the volume twice, and saved no last volume. The first start
+// after an upgrade must not be louder than what was heard: 50% of 50%.
+func TestFirstAutomaticStartAfterVersion010(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("dac", 50, false)
+	r := a.route("dac", true)
+	a.Expect("login after the upgrade", "dac 25%", InputSink+" 25%")
+	_, err := r.Close(true, false)
+	a.ok(err)
+	a.route("dac", true)
+	a.Expect("the next login", "dac 25%", InputSink+" 25%")
+}
+
+func TestFirstStartByTheUserKeepsTheVolume(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("dac", 50, false)
+	a.route("dac", false)
+	a.Expect("turned on by the user", "dac 50%")
+}
+
 func TestAutomaticStartKeepsTheVolume(t *testing.T) {
 	a := newAudio(t)
 	a.Sink("speaker", 10, false)
@@ -173,7 +193,7 @@ func TestOffOnAnotherDevice(t *testing.T) {
 	a := newAudio(t)
 	a.Sink("speaker", 100, false)
 	a.Sink("dac", 50, false)
-	r := a.route("dac", true)
+	r := a.route("dac", false)
 	// 50% is 60*log10(0.5) = -18 dB.
 	if up, err := r.Louder(); err != nil || up < 17.9 || up > 18.2 {
 		t.Errorf("%v dB louder, %v; want 18", up, err)
@@ -287,6 +307,9 @@ func TestGuardMutesEachDefaultOnce(t *testing.T) {
 		t.Error("the next default output is not muted")
 	}
 	// The filters come back.
+	dir, err := StateDir()
+	a.ok(err)
+	a.ok(os.WriteFile(filepath.Join(dir, lastFile), []byte(`{"output":"dac","volume":[32768,32768]}`), 0o600))
 	a.route("dac", true)
 	time.Sleep(200 * time.Millisecond)
 	a.Expect("filters on", "speaker 50%", "dac 50%", InputSink+" 50%")
