@@ -387,7 +387,8 @@ func (t *texts) read(lines []string, start []int) (on []int, loose string, err e
 			}
 			if t.active == before {
 				ignore(": Include: %s, which has no filter", clean(name))
-			} else if moved {
+			}
+			if moved {
 				loose = name
 			}
 		case "Preamp":
