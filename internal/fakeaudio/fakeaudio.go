@@ -29,6 +29,13 @@ type Sink struct {
 	Step        int    // rounds the volume down to a multiple of this
 }
 
+// Stream is a player.
+type Stream struct {
+	Sink   string
+	Corked bool // paused
+	App    string
+}
+
 // State is everything the fake knows.
 type State struct {
 	Default string
@@ -36,6 +43,9 @@ type State struct {
 	Sinks   map[string]*Sink
 	Noise   string // on stderr of every listing
 	Log     []string
+	Streams []Stream
+	Away    bool // no command gets an answer
+	Calls   int  // commands that were run
 }
 
 // Main is the TestMain of a package that uses this.
@@ -75,6 +85,10 @@ func fakeCommand(name string, args []string) (code int) {
 	fail := func(s string) { fmt.Fprintln(os.Stderr, s); code = 1 }
 	change(os.Getenv("FAKE_AUDIO"), func(a *State) {
 		line := strings.Join(append([]string{name}, args...), " ")
+		if a.Calls++; a.Away {
+			fail("Connection failure: Connection refused")
+			return
+		}
 		names := []string{}
 		for n := range a.Sinks {
 			names = append(names, n)
@@ -107,9 +121,21 @@ func fakeCommand(name string, args []string) (code int) {
 				if s.Virtual {
 					flags = nil
 				}
-				list = append(list, map[string]any{"index": s.Index, "name": n, "mute": s.Mute, "flags": flags, "channel_map": s.Map, "description": s.Description})
+				volume := map[string]any{}
+				for i, c := range strings.Split(s.Map, ",") {
+					if i < len(s.Volume) {
+						volume[c] = map[string]any{"value": s.Volume[i]}
+					}
+				}
+				list = append(list, map[string]any{"index": s.Index, "name": n, "mute": s.Mute, "flags": flags, "channel_map": s.Map, "description": s.Description, "volume": volume})
 			}
 			fmt.Fprint(os.Stderr, a.Noise)
+			_ = json.NewEncoder(os.Stdout).Encode(list)
+		case line == "pactl --format=json list sink-inputs":
+			list := []map[string]any{}
+			for _, s := range a.Streams {
+				list = append(list, map[string]any{"sink": a.Sinks[s.Sink].Index, "corked": s.Corked, "properties": map[string]string{"application.name": s.App}})
+			}
 			_ = json.NewEncoder(os.Stdout).Encode(list)
 		case line == "pactl list short sinks":
 			for _, n := range names {
@@ -182,6 +208,8 @@ func New(t *testing.T) Audio {
 	t.Setenv("PATH", dir)
 	t.Setenv("FAKE_AUDIO", a.file)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("PULSE_SERVER", "")
 	return a
 }
 

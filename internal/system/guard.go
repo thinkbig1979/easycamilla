@@ -1,6 +1,9 @@
 package system
 
 import (
+	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sync/atomic"
@@ -24,7 +27,9 @@ func StartGuard() *Guard {
 		runtime.LockOSThread() // for Events
 		defer runtime.UnlockOSThread()
 		seen := map[int]bool{} // by index, which a device gets anew when it returns
+		pause := shortPause
 		for {
+			started := time.Now()
 			events, stop := Events()
 			guardDefault(seen)
 			for open := true; open; {
@@ -37,14 +42,40 @@ func StartGuard() *Guard {
 				}
 			}
 			stop()
-			select { // the audio system is not there yet
-			case <-g.quit:
-				return
-			case <-time.After(50 * time.Millisecond):
+			// The audio system is not there. Commands cost much, so ask less and
+			// less, but at once when its socket answers again.
+			if pause = min(2*pause, longPause); time.Since(started) > longPause {
+				pause = shortPause
+			}
+			gone := !answers()
+			for end := time.Now().Add(pause); time.Now().Before(end); {
+				select {
+				case <-g.quit:
+					return
+				case <-time.After(shortPause):
+				}
+				if now := answers(); gone && now {
+					pause = shortPause
+					break
+				} else {
+					gone = gone || !now
+				}
 			}
 		}
 	}()
 	return g
+}
+
+const shortPause, longPause = 50 * time.Millisecond, time.Second
+
+// answers reports whether somebody listens on the socket of pactl.
+func answers() bool {
+	c, err := net.DialTimeout("unix", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "pulse", "native"), time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 func (g *Guard) Stop() { close(g.quit); <-g.done }

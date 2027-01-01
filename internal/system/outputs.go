@@ -146,7 +146,7 @@ func tone(right bool) []byte {
 // TestTone plays a soft beep on one side of an output, and waits for the end.
 func TestTone(sink string, right bool) error {
 	cmd := exec.Command("pacat", "--playback", "--device="+sink, "--raw", "--format=float32le", fmt.Sprintf("--rate=%d", toneRate), "--channels=2",
-		"--channel-map=front-left,front-right", "--latency-msec=60", "--client-name=EasyCamilla", "--stream-name=Test tone")
+		"--channel-map=front-left,front-right", "--latency-msec=60", "--client-name="+appName, "--stream-name=Test tone")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err

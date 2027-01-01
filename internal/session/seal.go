@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -34,13 +35,19 @@ const noDevice = math.MaxInt32
 // port of our own side of the connection. Any other connection on the port
 // until now is errIntruder. Other errors mean that this system does not allow it.
 func seal(pid, port, ours int) error {
+	// First, so that the files below are of this process.
+	process, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return fmt.Errorf("pidfd_open: %w", err)
+	}
+	defer unix.Close(process)
 	rows, err := connections(port)
 	if err != nil {
 		return err
 	}
 	inode := ""
 	for _, r := range rows {
-		if r.state == listening && r.local == port {
+		if r.state == listening && r.local == address(port) {
 			inode = r.inode
 		}
 	}
@@ -58,11 +65,6 @@ func seal(pid, port, ours int) error {
 	if fd < 0 {
 		return errors.New("the port of CamillaDSP was not found")
 	}
-	process, err := unix.PidfdOpen(pid, 0)
-	if err != nil {
-		return fmt.Errorf("pidfd_open: %w", err)
-	}
-	defer unix.Close(process)
 	socket, err := unix.PidfdGetfd(process, fd, 0)
 	if err != nil {
 		return fmt.Errorf("pidfd_getfd: %w", err)
@@ -71,13 +73,15 @@ func seal(pid, port, ours int) error {
 	if err := unix.SetsockoptInt(socket, unix.SOL_SOCKET, unix.SO_BINDTOIFINDEX, noDevice); err != nil {
 		return fmt.Errorf("SO_BINDTOIFINDEX: %w", err)
 	}
-	// Who came before the door was closed? Ended connections stay in the table
-	// for a minute, so those count too.
+	// Who came before the door was closed? A connection that was ended normally
+	// stays in the table for a minute, so it counts too. One that was reset does
+	// not: that leaves no trace. What it changed in the sound is repaired, because
+	// the configuration is checked, but a file it wrote stays.
 	if rows, err = connections(port); err != nil {
 		return err
 	}
 	for _, r := range rows {
-		if r.state != listening && r.local != ours && r.remote != ours {
+		if r.state != listening && r.local != address(ours) && r.remote != address(ours) {
 			return errIntruder
 		}
 	}
@@ -87,27 +91,28 @@ func seal(pid, port, ours int) error {
 const listening = "0A"
 
 type connection struct {
-	local, remote int // ports
+	local, remote string // as in the table, see address
 	state, inode  string
 }
 
-// connections lists the TCP sockets of this computer with a port on either side.
+// address is 127.0.0.1 with a port, as the kernel writes it in its table.
+func address(port int) string {
+	return fmt.Sprintf("%08X:%04X", binary.NativeEndian.Uint32([]byte{127, 0, 0, 1}), port)
+}
+
+// connections lists the TCP sockets of this computer with a port of 127.0.0.1
+// on either side.
 func connections(port int) (list []connection, err error) {
 	b, err := os.ReadFile("/proc/net/tcp")
 	if err != nil {
 		return nil, err
-	}
-	number := func(address string) int {
-		_, p, _ := strings.Cut(address, ":")
-		v, _ := strconv.ParseInt(p, 16, 32)
-		return int(v)
 	}
 	for line := range strings.Lines(string(b)) {
 		w := strings.Fields(line)
 		if len(w) < 10 {
 			continue
 		}
-		if c := (connection{number(w[1]), number(w[2]), w[3], w[9]}); c.local == port || c.remote == port {
+		if c := (connection{w[1], w[2], w[3], w[9]}); c.local == address(port) || c.remote == address(port) {
 			list = append(list, c)
 		}
 	}

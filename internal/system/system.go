@@ -59,6 +59,7 @@ type sink struct {
 	// Names for people: of the device, and of its connector, such as Speaker.
 	description, port string
 	channels          int // 0: not known
+	level             level
 }
 
 // sinks lists the output devices by name.
@@ -75,8 +76,11 @@ func sinks() (map[string]sink, error) {
 		Mute        bool     `json:"mute"`
 		Flags       []string `json:"flags"`
 		ChannelMap  string   `json:"channel_map"`
-		ActivePort  string   `json:"active_port"`
-		Ports       []struct {
+		Volume      map[string]struct {
+			Value int `json:"value"`
+		} `json:"volume"`
+		ActivePort string `json:"active_port"`
+		Ports      []struct {
 			Name         string `json:"name"`
 			Description  string `json:"description"`
 			Availability string `json:"availability"`
@@ -92,7 +96,14 @@ func sinks() (map[string]sink, error) {
 		}
 		info := sink{index: s.Index, asleep: s.State == "SUSPENDED", hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
 		if s.ChannelMap != "" {
-			info.channels = len(strings.Split(s.ChannelMap, ","))
+			names := strings.Split(s.ChannelMap, ",")
+			info.channels = len(names)
+			for _, n := range names {
+				if v, ok := s.Volume[n]; ok {
+					info.level.volume = append(info.level.volume, v.Value)
+				}
+			}
+			info.level.mute = s.Mute
 		}
 		for _, p := range s.Ports {
 			if p.Name == s.ActivePort {
@@ -103,6 +114,33 @@ func sinks() (map[string]sink, error) {
 	}
 	return m, nil
 }
+
+// plays reports whether a player that is not paused uses an output. Our own
+// sounds do not count, see awake and TestTone.
+func plays(index int) (bool, error) {
+	out, err := run("pactl", "--format=json", "list", "sink-inputs")
+	if err != nil {
+		return false, err
+	}
+	var list []struct {
+		Sink       int  `json:"sink"`
+		Corked     bool `json:"corked"`
+		Properties struct {
+			App string `json:"application.name"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return false, fmt.Errorf("cannot read the list of players: %w", err)
+	}
+	for _, s := range list {
+		if s.Sink == index && !s.Corked && s.Properties.App != appName {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+const appName = "EasyCamilla" // of our own sounds
 
 // fallbacks lists outputs to use when the original one is gone, best first.
 func fallbacks(all map[string]sink) []string {
@@ -259,12 +297,16 @@ func (a level) equal(b level) bool { return a.mute == b.mute && slices.Equal(a.v
 
 // quietest is the rule for a device that takes over the sound: the lowest
 // volume of both, and muted if either one is. So nothing gets louder, and no
-// mute is undone, without a choice of the user.
+// mute is undone, without a choice of the user. Each channel counts by itself,
+// so that the balance does not get lost.
 func quietest(device, before level) level {
 	l := level{mute: device.mute || before.mute}
-	highest := slices.Max(before.volume)
-	for _, v := range device.volume {
-		l.volume = append(l.volume, min(v, highest))
+	for i, v := range device.volume {
+		if len(before.volume) == len(device.volume) {
+			l.volume = append(l.volume, min(v, before.volume[i]))
+		} else {
+			l.volume = append(l.volume, min(v, slices.Min(before.volume)))
+		}
 	}
 	return l
 }
@@ -336,7 +378,7 @@ func awake(sink string, f func() error) error {
 		return ""
 	}
 	if state() == "SUSPENDED" {
-		cmd := exec.Command("pacat", "--playback", "--device="+sink, "--latency-msec=50", "/dev/zero")
+		cmd := exec.Command("pacat", "--playback", "--device="+sink, "--latency-msec=50", "--client-name="+appName, "/dev/zero")
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -351,15 +393,18 @@ func awake(sink string, f func() error) error {
 // sound itself. So the volume of the user is always on the device, and it
 // stays there whatever happens to us.
 func (r *Route) SyncVolume() error {
-	virtual, err := readLevel(InputSink)
+	all, err := sinks()
 	if err != nil {
 		return err
 	}
-	device, err := readLevel(r.Output)
-	if err != nil {
-		return err
+	for _, name := range []string{InputSink, r.Output} {
+		if len(all[name].level.volume) == 0 {
+			return fmt.Errorf("cannot read the volume of %s", name)
+		}
 	}
+	virtual, device := all[InputSink].level, all[r.Output].level
 	if virtual.equal(device) {
+		r.index = all[r.Output].index
 		return r.settle(device)
 	}
 	// The one that changed since the last time is what the user set.
@@ -370,9 +415,7 @@ func (r *Route) SyncVolume() error {
 		return r.settle(virtual)
 	}
 	// Or the device was away for a moment, and has another volume now.
-	if all, err := sinks(); err != nil {
-		return err
-	} else if all[r.Output].index != r.index {
+	if all[r.Output].index != r.index {
 		return r.Returned()
 	}
 	if err := setLevel(InputSink, device); err != nil {
@@ -421,7 +464,7 @@ func (r *Route) settle(l level) error {
 		return nil
 	}
 	r.synced = l
-	b, err := json.Marshal(lastLevel{r.Output, l.volume})
+	b, err := json.Marshal(lastLevel{r.Output, l.volume, l.mute})
 	if err != nil {
 		return err
 	}
@@ -430,10 +473,11 @@ func (r *Route) settle(l level) error {
 
 const lastFile = "last-volume.json"
 
-// lastLevel is the volume that an output had with the filters on.
+// lastLevel is what the user had set for an output with the filters on.
 type lastLevel struct {
 	Output string `json:"output"`
 	Volume []int  `json:"volume"`
+	Mute   bool   `json:"mute"`
 }
 
 // Outputs that we muted are in a file, one name per line, so that only those
@@ -740,9 +784,14 @@ func Present(name string) (bool, error) {
 }
 
 // Activate sends players to the virtual sink. Outputs that we muted for safety
-// are unmuted again; a mute of the user stays. The output is not louder than:
-//   - at an automatic start, the last time that it had the filters
-//   - else the device that played until now, if that is another one
+// are unmuted again; a mute of the user stays. If the output is not the one
+// that players are on, it takes the quietest of both.
+//
+// At an automatic start, such as after login, that other output only counts if
+// the user hears it, or has muted music that plays there: otherwise a laptop
+// speaker that is always soft or muted would do the same to a good DAC at each
+// login. The output then keeps what it had the last time with the filters. An
+// output without a last time does take the lowest volume.
 func (r *Route) Activate(auto bool) error {
 	device, err := ownLevel(r.Dir, r.Output)
 	if err != nil {
@@ -757,16 +806,27 @@ func (r *Route) Activate(auto bool) error {
 		_ = json.Unmarshal(b, &last) // damaged: no volume is known
 	}
 	target := device
-	if _, ok := all[r.Previous]; auto && (last.Output == r.Output || last.Output == "") {
-		if len(last.Volume) > 0 {
-			target = quietest(device, level{volume: last.Volume})
-		}
-	} else if ok && r.Previous != r.Output {
+	known := last.Output == r.Output && len(last.Volume) > 0
+	if auto && known {
+		target = quietest(target, level{last.Volume, last.Mute})
+	}
+	if other, ok := all[r.Previous]; ok && r.Previous != r.Output {
 		previous, err := ownLevel(r.Dir, r.Previous)
 		if err != nil {
 			return err
 		}
-		target = quietest(device, previous)
+		heard := true
+		if auto {
+			if heard, err = plays(other.index); err != nil {
+				return err
+			}
+			heard = heard && !slices.Contains(mutedByUs(r.Dir), r.Previous)
+		}
+		if heard {
+			target = quietest(target, previous)
+		} else if !known {
+			target = quietest(target, level{volume: previous.volume})
+		}
 	}
 	if !target.equal(device) {
 		// Not unmuted here: players may still use the device without the filters.
@@ -836,8 +896,8 @@ func decibels(volume int) float64 { return 60 * math.Log10(max(float64(volume), 
 func (r *Route) Close(mute, live bool) (string, error) {
 	defer r.lock.Close()
 	active.Store(false)
-	if !mute && !live && r.Previous != r.Output {
-		// A mute of the user goes along to the other device.
+	if sink, err := DefaultSink(); !mute && !live && r.Previous != r.Output && (err != nil || sink == InputSink) {
+		// A mute of the user goes along to the other device, if players go there.
 		if now, err := readLevel(InputSink); err != nil {
 			mute = true
 		} else if now.mute {

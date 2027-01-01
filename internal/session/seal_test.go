@@ -119,3 +119,26 @@ func TestSealNoticesWhoCameFirst(t *testing.T) {
 		}
 	}
 }
+
+// An unrelated connection with the same port number, on another address.
+func TestSealIgnoresOtherAddresses(t *testing.T) {
+	pid, port := fakeEngine(t)
+	l, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.3"), Port: port}}
+	c, err := d.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ours, err := dial(t, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sealOrSkip(t, pid, port, ours); err != nil {
+		t.Errorf("false alarm: %v", err)
+	}
+}

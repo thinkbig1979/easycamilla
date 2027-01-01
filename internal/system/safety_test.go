@@ -2,8 +2,10 @@ package system
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +107,10 @@ func TestAutomaticStartKeepsTheVolume(t *testing.T) {
 	a.Sink("speaker", 10, false)
 	a.Sink("dac", 50, false)
 	r := a.route("dac", true)
-	a.Expect("first start, no volume is known", "dac 50%")
+	a.Expect("first start, no volume is known: the lowest of both", "dac 10%")
+	a.Set(InputSink, 50, false)
+	a.ok(r.SyncVolume())
+	a.Expect("the volume keys", "dac 50%")
 	for range 2 {
 		_, err := r.Close(true, false)
 		a.ok(err)
@@ -306,4 +311,143 @@ func TestSilenceIsExplained(t *testing.T) {
 	if s, err := FindSilence(); err != nil || s != (Silence{}) {
 		t.Errorf("unmuted: %+v", s)
 	}
+}
+
+// The sound that the user hears at an automatic start counts, and only that.
+func TestAutomaticStartWhileMusicPlays(t *testing.T) {
+	plays := []fakeaudio.Stream{{Sink: "other"}}
+	for name, c := range map[string]struct {
+		streams []fakeaudio.Stream
+		muted   bool // by the user
+		guarded bool // muted by us
+		want    string
+	}{
+		"music plays":                {plays, false, false, "dac 10%"},
+		"music plays, muted by user": {plays, true, false, "dac 10% muted"},
+		"music plays, muted by us":   {plays, false, true, "dac 50%"},
+		"nothing plays":              {nil, false, false, "dac 50%"},
+		"nothing plays, muted":       {nil, true, false, "dac 50%"},
+		"paused":                     {[]fakeaudio.Stream{{Sink: "other", Corked: true}}, true, false, "dac 50%"},
+		"our own silence":            {[]fakeaudio.Stream{{Sink: "other", App: "EasyCamilla"}}, true, false, "dac 50%"},
+		"on a third device":          {[]fakeaudio.Stream{{Sink: "hdmi"}}, true, false, "dac 50%"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAudio(t)
+			a.Sink("other", 10, false)
+			a.Sink("hdmi", 5, true)
+			a.Sink("dac", 50, false)
+			r := a.route("dac", true)
+			a.Set(InputSink, 50, false) // so the last volume is known
+			a.ok(r.SyncVolume())
+			_, err := r.Close(true, false)
+			a.ok(err) // logout: "other" is muted by us
+			if !c.guarded {
+				a.Set("other", 10, false)
+				CheckMuted()
+				a.Set("other", 10, c.muted)
+			}
+			a.Change(func(f *fakeaudio.State) { f.Streams = c.streams })
+			a.route("dac", true)
+			a.Expect("login", c.want, InputSink+c.want[3:])
+		})
+	}
+}
+
+// An output that was chosen while the filters were off: the dialog promised
+// that it does not get louder. The mute of a silent output says nothing.
+func TestAutomaticStartOnAnOutputThatIsNew(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 20, false)
+	a.Sink("dac", 100, false)
+	r := a.route("speaker", false)
+	_, err := r.Close(false, false)
+	a.ok(err)
+	a.Set("speaker", 20, true)
+	r = a.route("dac", true)
+	a.Expect("the last volume is that of another output", "dac 20%", InputSink+" 20%")
+	a.Set(InputSink, 40, false)
+	a.ok(r.SyncVolume())
+	_, err = r.Close(true, false)
+	a.ok(err)
+	a.route("dac", true)
+	a.Expect("from now on, its own", "dac 40%")
+}
+
+// The device comes back as its hardware says, and the guard mutes it.
+func TestMuteOfTheUserSurvivesARestart(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, false)
+	r := a.route("", false)
+	a.Set(InputSink, 50, true)
+	a.ok(r.SyncVolume())
+	a.Change(func(f *fakeaudio.State) {
+		delete(f.Sinks, InputSink)
+		f.Default = "speaker"
+		f.Add("speaker", 100, false)
+	})
+	_, err := r.Close(true, true)
+	a.ok(err)
+	a.route("speaker", true)
+	a.Expect("the filters are back", "speaker 50% muted", InputSink+" 50% muted")
+	if names := mutedByUs(r.Dir); len(names) != 0 {
+		t.Errorf("the mute counts as ours: %v", names)
+	}
+}
+
+func TestOffLeavesAnotherOutputAlone(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 30, false)
+	a.Sink("dac", 50, false)
+	r := a.route("dac", true)
+	a.Set(InputSink, 50, true)
+	a.ok(r.SyncVolume())
+	a.Change(func(f *fakeaudio.State) { f.Default = "speaker" }) // chosen in the sound settings
+	_, err := r.Close(false, false)
+	a.ok(err)
+	a.Expect("the user listens to the speaker", "speaker 30%")
+}
+
+func TestQuickReplugAtTheSameVolume(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 30, false)
+	r := a.route("", false)
+	a.Change(func(f *fakeaudio.State) { f.Add("speaker", 30, false) })
+	a.ok(r.SyncVolume())
+	a.Set("speaker", 60, false) // in the sound settings
+	a.ok(r.SyncVolume())
+	a.Expect("the user raises the device after a replug", "speaker 60%")
+}
+
+func TestQuietestKeepsTheBalance(t *testing.T) {
+	for _, c := range []struct{ device, before, want []int }{
+		{[]int{60000, 60000}, []int{50000, 20000}, []int{50000, 20000}},
+		{[]int{10000, 60000}, []int{50000, 20000}, []int{10000, 20000}},
+		{[]int{60000}, []int{50000, 20000}, []int{20000}},
+	} {
+		if got := quietest(level{volume: c.device}, level{volume: c.before}).volume; !slices.Equal(got, c.want) {
+			t.Errorf("device %v, before %v: got %v, want %v", c.device, c.before, got, c.want)
+		}
+	}
+}
+
+// PipeWire is away for a while, and then back.
+func TestGuardWaitsQuietlyAndIsThereAtOnce(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, false)
+	a.Change(func(f *fakeaudio.State) { f.Away, f.Calls = true, 0 })
+	g := StartGuard()
+	defer g.Stop()
+	time.Sleep(1500 * time.Millisecond)
+	a.Change(func(f *fakeaudio.State) {
+		if f.Calls > 20 {
+			t.Errorf("%d commands in 1.5 s while PipeWire is away", f.Calls)
+		}
+		f.Away = false
+	})
+	a.ok(os.MkdirAll(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "pulse"), 0o700))
+	l, err := net.Listen("unix", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "pulse", "native"))
+	a.ok(err)
+	defer l.Close()
+	time.Sleep(250 * time.Millisecond)
+	a.Expect("a quarter of a second after PipeWire is back", "speaker 50% muted")
 }
