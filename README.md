@@ -2,11 +2,13 @@
 
 Use the room correction that [Cavern QuickEQ](https://github.com/VoidXH/Cavern) makes with [CamillaDSP](https://github.com/HEnquist/camilladsp) on Linux. Import the export, apply it, and press Space to hear the sound with and without the filters at the same loudness.
 
-EasyCamilla is an independent project, not part of Cavern or CamillaDSP.
+![The main window, with the filters on](Supporting-Docs/screenshots/on.png)
+
+EasyCamilla is an independent project, not part of Cavern or CamillaDSP. It is new and has been used on one computer so far, so keep the volume low the first time.
 
 ## Install
 
-You need a recent Linux desktop with PipeWire, and a stereo output. Choose the file for your system from `dist/`:
+You need a recent Linux desktop with PipeWire, and a stereo output. There are no downloads yet. Build the packages with `scripts/package.sh` (this needs Go), then choose the file for your system from `dist/`:
 
 | System | Command |
 | --- | --- |
