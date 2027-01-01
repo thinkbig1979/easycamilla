@@ -276,7 +276,7 @@ GoWaku is at version 0.4, and its roadmap lists real Linux GPUs, GNOME and KDE a
 2. **Core: built.** Importer, checks, generator, library with versions, apply with rollback, recovery, background process and command line. `scripts/live_test.py` tests it on PipeWire without sound.
 3. **Window: built.** Main control, import dialog, library with versions, setup with the CamillaDSP download, start at login. Output dialog with test tones.
    **Packages: built.** `scripts/package.sh` makes deb, rpm, Arch and tar.gz files for amd64 and arm64. `scripts/distro_test.sh` installs them in clean containers and runs the filters there: Ubuntu 24.04, Debian 13, Fedora and Arch pass, with PipeWire 1.0 to 1.6.
-4. **Ideas for later, not decided.** A watched folder, direct comparison of two profiles through a third path, and import of Equalizer APO configurations.
+4. **After the first release:** see the roadmap in section 12.
 
 ## 10. Acceptance criteria for release 1
 
@@ -297,6 +297,44 @@ Confirmed by Edwin on 2027-01-01:
 
 1. CamillaDSP runs on the same computer as the app.
 2. The Cavern filters are the only processing, so the app generates the complete configuration.
-3. The app imports the CamillaDSP export of Cavern QuickEQ. Importing other formats is not a goal. Equalizer APO is an idea for later.
+3. The first release imports the CamillaDSP export of Cavern QuickEQ only. Section 12 says what comes after it.
 
 Still an assumption: filters keep working after the window closes.
+
+## 12. Roadmap after the first release
+
+**EasyCamilla is for anyone who has a ready-made correction, and wants to use it on everything they play and hear what it does.** It does not measure, generate or edit corrections. Chosen on 2027-01-01, from a short look at related projects. What users of the first release say can change the order.
+
+| Who | What they have |
+| --- | --- |
+| People with room correction from any software | WAV filters, or a text file with EQ filters |
+| Headphone listeners | A ready-made correction for their model |
+| Laptop users | A speaker tuning that somebody made for their model |
+| People who tune | Two versions of their own correction |
+
+### Step 1: import corrections from any software
+Serves the first three groups.
+
+- **WAV filters without a `.yml`:** one stereo file, or two mono files. The app recognises left and right from the names, and asks if it is not sure.
+- **Text files with EQ filters**, in the notation of Equalizer APO, which other programs write too: peaking, shelf, high-pass and low-pass filters, preamp, delay, channel selection, `GraphicEQ` curves and convolution files.
+- The app calculates the combined response of a text file and makes one FIR filter per channel. Everything after the import stays as it is: applying, loudness matching, headroom and the checks. A text file then works at every sample rate.
+- What the app cannot do exactly, it names and refuses: plugins, formulas and conditions. Mixing between channels comes later, if people ask for it.
+- Test files must come from the programs themselves, not only from our reading of the format.
+
+### Step 2: a profile for each output
+Needed as soon as somebody uses headphones and speakers, because a correction for one sounds wrong on the other.
+
+- The app remembers a profile, or none, for each device, and changes along when the output changes.
+- A device without a profile gets the original sound, never the profile of another device.
+- The rules for volume stay: a change of output never makes the sound louder.
+
+### Step 3: compare two corrections
+- A second profile on a third path, so that A, B and bypass switch as quickly as now, all at the same loudness.
+- A blind test: the app hides which one plays, the user chooses, and the app says whether the result is better than guessing.
+
+### Not planned
+Crossovers, subwoofers and active speakers, because a mistake can damage a driver. Measuring, filter editing, and microphone effects.
+
+### Open questions
+- Should the app offer a list of headphone corrections to choose from, or only import files? A list needs permission from, and updates by, its source.
+- How does a laptop user find a tuning they can trust?
