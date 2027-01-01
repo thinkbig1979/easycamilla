@@ -38,10 +38,11 @@ func TestAutomaticStartsAreNeverLouder(t *testing.T) {
 	fakeaudio.New(t)
 	seed := uint64(time.Now().UnixNano())
 	r := rand.New(rand.NewPCG(seed, 1))
+	first := newDaemon(t)
 	type crash struct{}
 	held, crashes := 0, 0
 	for range 200 {
-		d := newDaemon(t)
+		d := &daemon{dirs: first.dirs, lib: first.lib, settings: first.settings}
 		_ = os.Remove(d.dirs.saved()) // of the round before
 		// The level of two profiles at four sample rates. Some are close together.
 		var natural [2][4]float64
