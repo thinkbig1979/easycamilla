@@ -65,7 +65,7 @@ func (f *fake) Call(q daemon.Request) (daemon.Response, error) {
 		if q.Op == "start" {
 			id = f.status.Last.ID
 		}
-		f.status = daemon.Status{Status: session.Status{State: session.Running, Path: engine.Filtered, InUse: true, Output: "a__Speaker__sink"}, Profile: &daemon.Ref{ID: id}, Last: &daemon.Ref{ID: id}, Name: id, BypassGain: -10.2}
+		f.status = daemon.Status{Status: session.Status{State: session.Running, Path: engine.Filtered, InUse: true, Output: "a__Speaker__sink"}, Profile: &daemon.Ref{ID: id, Version: 2}, Last: &daemon.Ref{ID: id, Version: 2}, Name: id, BypassGain: -10.2}
 	case "switch":
 		f.status.Path = q.Path
 	case "off":
