@@ -990,8 +990,65 @@ def port_was_used_before_it_closed():
             check("the sound is on its normal output", default() == "speaker", default())
 
 
+def sides(name):
+    """The level of left and right of a device, in dBFS."""
+    time.sleep(0.6)
+    r = Recording(name)
+    time.sleep(0.5)
+    r.peaks()
+    b = open(r.file, "rb").read()
+    b = b[b.index(b"data") + 8 :]
+    x = struct.unpack(f"<{len(b) // 4}f", b[: len(b) // 4 * 4])[-2 * 9600 :]
+    return [20 * math.log10(max(max(map(abs, x[i::2])), 1e-6)) for i in (0, 1)]
+
+
+def wav_filters_without_a_yml():
+    """One tap per side: -10 dB for one.wav, and -20 dB for two.wav."""
+    audio.start()
+    sink("speaker", 100, audible=True)
+    prepare("speaker")
+    tone()
+    export("/tmp/w", 10 ** -0.5)
+    export("/tmp/v", 0.1)
+    one, two = "/tmp/w/one.wav", "/tmp/w/two.wav"
+    os.rename("/tmp/w/x FL.wav", one)
+    os.rename("/tmp/v/x FR.wav", two)
+    before = [open(f, "rb").read() for f in (one, two)]
+
+    def plays(what, left, right):
+        on("-y", "apply", what)
+        got = sides("speaker")
+        check(f"{what}: {left} dB left and {right} dB right", abs(got[0] - left) < 0.3 and abs(got[1] - right) < 0.3, f"{got[0]:.1f} and {got[1]:.1f} dBFS")
+
+    code, out = app("import", one, two, "none")
+    says("the terminal asks for the left speaker", out, "1  one.wav", "2  two.wav")
+    says("no answer: nothing is imported, and it says how a script answers", out, "nothing is imported", "-left <file>")
+    code, out = app("-y", "import", one, two, "none")
+    check("-y is no answer", code == 1, out)
+    code, out = app("import", one, two, "asked", answer="2\n")
+    check("answered: two.wav is left", code == 0, out)
+    code, out = app("-left", "one.wav", "import", one, two, "flag")
+    check("answered by a script: one.wav is left", code == 0, out)
+    plays("asked", -26, -16)
+    plays("flag", -16, -26)
+    code, out = app("import", one, "single")
+    says("one filter: asks if it is for both", out, "Use it for both sides?", "-both")
+    check("and imports nothing", code == 1)
+    app("import", one, "single", answer="y\n")
+    plays("single", -16, -16)
+    left = "/tmp/w/hall L.wav"
+    os.rename(one, left)
+    says("one side only is refused", app("-both", "import", left)[1], "left speaker only")
+    os.rename(two, "/tmp/w/hall R.wav")
+    code, out = app("import", left, "/tmp/w/hall R.wav")
+    check("clear names: no question", code == 0 and "1 or 2" not in out, out)
+    plays("hall", -16, -26)
+    check("the files of the user are as they were", before == [open(f, "rb").read() for f in (left, "/tmp/w/hall R.wav")])
+    check("the library has nothing else", "none" not in app("list")[1], app("list")[1])
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

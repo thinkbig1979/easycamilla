@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"easycamilla/internal/client"
 	"easycamilla/internal/daemon"
 	"easycamilla/internal/engine"
+	"easycamilla/internal/importer"
 	"easycamilla/internal/library"
 	"easycamilla/internal/system"
 	"easycamilla/packaging"
@@ -40,9 +40,9 @@ type Backend interface {
 	Restore() (muted string, err error)
 
 	List() ([]library.Entry, error)
-	Check(path string) (client.Preview, error)
-	Import(path, name string) (library.Entry, error)
-	Reimport(id, path string) (library.Entry, error)
+	Check(src importer.Source) (client.Preview, error)
+	Import(src importer.Source, name string) (library.Entry, error)
+	Reimport(id string, src importer.Source) (library.Entry, error)
 	Use(id string, version int) (library.Entry, error)
 	Rename(id, name string) error
 	Remove(id string) error
@@ -239,84 +239,149 @@ func (s *appState) apply(id string) {
 	s.call("Applying", daemon.Request{Op: "apply", Profile: daemon.Ref{ID: id}}, nil)
 }
 
-// pickExport asks for the .yml file of an export.
-func (s *appState) pickExport(then func(path string)) {
-	d := gowaku.FileDialog{Title: "Choose the .yml file from Cavern", Filters: []gowaku.FileFilter{{Name: "Cavern export", Patterns: []string{"*.yml", "*.yaml"}}}}
+// pick asks for the files of a correction.
+func (s *appState) pick(then func(paths []string)) {
+	d := gowaku.FileDialog{Title: "Choose your correction", Multiple: true, Filters: []gowaku.FileFilter{{Name: "Cavern export, or WAV filters", Patterns: []string{"*.yml", "*.yaml", "*.wav", "*.WAV"}}}}
 	gowaku.ShowFileDialog(s.Context(), d, func(paths []string, err error) {
 		if errors.Is(err, gowaku.ErrNoFileDialog) {
-			s.failed(errors.New("this desktop has no file dialog. Drop the export on the window instead"))
+			s.failed(errors.New("this desktop has no file dialog. Drop the files on the window instead"))
 		} else if err != nil {
 			s.failed(err)
 		} else if len(paths) > 0 {
-			then(paths[0])
+			then(paths)
 		}
 	})
-}
-
-// dropped chooses the export among dropped files: a folder, or the .yml.
-func dropped(paths []string) (string, error) {
-	var found []string
-	for _, p := range paths {
-		if x := strings.ToLower(filepath.Ext(p)); x == ".yml" || x == ".yaml" {
-			found = append(found, p)
-		}
-	}
-	switch {
-	case len(found) == 1:
-		return found[0], nil
-	case len(paths) == 1 && !strings.EqualFold(filepath.Ext(paths[0]), ".wav"):
-		return paths[0], nil
-	case len(found) > 1:
-		return "", errors.New("drop one export at a time")
-	}
-	return "", errors.New("the .yml file is missing. Drop the whole folder of the export, or its .yml file")
 }
 
 func (s *appState) importFiles(paths []string) {
 	if paths == nil {
-		s.pickExport(s.preview)
+		s.pick(func(paths []string) { s.preview(paths, nil, nil) })
 		return
 	}
-	path, err := dropped(paths)
-	if err != nil {
-		s.failed(err)
-		return
-	}
-	s.preview(path)
+	s.preview(paths, nil, nil)
 }
 
-// preview shows the result of the checks before anything is imported.
-func (s *appState) preview(path string) {
+// preview shows the result of the checks before anything is imported. With
+// old, the correction becomes a new version of that profile, and done follows.
+func (s *appState) preview(paths []string, old *library.Entry, done func()) {
 	var v client.Preview
-	s.background("Checking", func() (err error) { v, err = s.app.Backend.Check(path); return err }, func() {
-		name := v.Name
-		add := func(apply bool) {
-			var e library.Entry
-			s.background("Importing", func() (err error) { e, err = s.app.Backend.Import(path, name); return err }, func() {
-				if apply {
-					s.apply(e.ID)
-				}
-			})
+	src := importer.Source{Paths: paths}
+	s.background("Checking", func() (err error) { v, err = s.app.Backend.Check(src); return err }, func() {
+		replace := func(src importer.Source) {
+			s.background("Importing", func() error { _, err := s.app.Backend.Reimport(old.ID, src); return err }, done)
 		}
-		s.dialog(func(dismiss func()) overlay.Dialog {
-			actions := []gowaku.Widget{button("Cancel", control.ButtonNormal, dismiss)}
-			if len(v.Warnings) == 0 {
-				actions = append(actions, button("Import only", control.ButtonNormal, then(dismiss, func() { add(false) })), button("Import and apply", control.ButtonPrimary, then(dismiss, func() { add(true) })))
-			} else {
-				actions = append(actions, button("Import only", control.ButtonPrimary, then(dismiss, func() { add(false) })))
+		if old != nil && v.Kind == importer.Cavern {
+			replace(src) // nothing to ask
+			return
+		}
+		overlay.ShowDialog(s.Context(), func(dismiss func()) gowaku.Widget {
+			d := importDialog{preview: v, source: src, dismiss: dismiss}
+			if old != nil {
+				d.old, d.replace = old.Name, replace
+				return d
 			}
-			return overlay.Dialog{Title: "Import these filters?", Width: 480, Actions: actions, Content: themed(func(th *theme.Theme) gowaku.Widget {
-				rows := []gowaku.Widget{field.Input{Label: "Name", Value: name, Autofocus: true, OnChange: func(n string) { name = n }}}
-				for _, f := range v.Facts {
-					rows = append(rows, label(f, th.Text.Body, th.Color.Ink))
-				}
-				for _, w := range v.Warnings {
-					rows = append(rows, control.InfoBar{Open: true, Severity: control.SeverityWarning, Title: "Note", Message: w + "."})
-				}
-				return column(rows...)
-			})}
+			d.add = func(src importer.Source, name string, apply bool) {
+				var e library.Entry
+				s.background("Importing", func() (err error) { e, err = s.app.Backend.Import(src, name); return err }, func() {
+					if apply {
+						s.apply(e.ID)
+					}
+				})
+			}
+			return d
 		})
 	})
+}
+
+// importDialog asks for the name, and for the sides if the files do not say.
+type importDialog struct {
+	gowaku.StatefulBase
+	preview client.Preview
+	source  importer.Source
+	dismiss func()
+	add     func(src importer.Source, name string, apply bool)
+	// For a new version of a profile, instead of add.
+	old     string
+	replace func(importer.Source)
+}
+
+func (importDialog) CreateState() gowaku.State { return &importDialogState{} }
+
+type importDialogState struct {
+	gowaku.StateBase
+	name string
+	left string // the chosen filter for the left speaker, empty: not known
+	both bool   // the only filter is for both sides
+}
+
+func (d *importDialogState) InitState() {
+	w := d.Widget().(importDialog)
+	d.name = w.preview.Name
+	if len(w.preview.Sides) == 2 && !w.preview.Ask {
+		d.left = w.preview.Sides[0]
+	}
+}
+
+func (d *importDialogState) Build(ctx gowaku.BuildContext) gowaku.Widget {
+	w, th := d.Widget().(importDialog), basic.ThemeOf(ctx)
+	v, src := w.preview, w.source
+	line := func(s string) gowaku.Widget { return label(s, th.Text.Body, th.Color.Ink) }
+	var rows []gowaku.Widget
+	if w.replace == nil {
+		rows = append(rows, field.Input{Label: "Name", Value: d.name, Autofocus: true, OnChange: func(n string) { d.name = n }})
+	}
+	ready := true
+	if v.AskBoth {
+		ready, src.Both = d.both, d.both
+		rows = append(rows, label("This is one filter: "+v.Sides[0]+". Is it for both sides?", th.Text.Headline, th.Color.Ink),
+			control.Checkbox{Label: "Use it for both sides", Value: d.both, OnChange: func(on bool) { d.SetState(func() { d.both = on }) }})
+	}
+	if len(v.Sides) == 2 {
+		ready = d.left != ""
+		choose := func(s string) { d.SetState(func() { d.left = s }) }
+		if v.Ask {
+			rows = append(rows, label("Which filter is for the left speaker?", th.Text.Headline, th.Color.Ink),
+				control.RadioGroup[string]{Label: "Left speaker", Value: d.left, OnChange: choose, Options: []control.RadioOption[string]{{Value: v.Sides[0], Label: v.Sides[0]}, {Value: v.Sides[1], Label: v.Sides[1]}}})
+		}
+		if right := v.Sides[0]; ready {
+			if right == d.left {
+				right = v.Sides[1]
+			}
+			rows = append(rows, line("Left: "+d.left), line("Right: "+right))
+			if !v.Ask {
+				rows = append(rows, basic.Row{Children: []gowaku.Widget{button("Swap left and right", control.ButtonNormal, func() { choose(right) })}})
+			}
+			if v.Ask || d.left != v.Sides[0] {
+				src.Left = d.left
+			}
+		}
+	}
+	for _, f := range v.Facts {
+		rows = append(rows, line(f))
+	}
+	for _, n := range v.Warnings {
+		rows = append(rows, control.InfoBar{Open: true, Severity: control.SeverityWarning, Title: "Note", Message: n + "."})
+	}
+	if w.replace != nil {
+		rows = append(rows, label("The current version stays in the library.", th.Text.Caption, th.Color.Ink2))
+	}
+	act := func(f func()) func() {
+		if !ready {
+			return nil
+		}
+		return then(w.dismiss, f)
+	}
+	title, actions := "Import these filters?", []gowaku.Widget{button("Cancel", control.ButtonNormal, w.dismiss)}
+	switch only := act(func() { w.add(src, d.name, false) }); {
+	case w.replace != nil:
+		title = "Replace " + w.old + "?"
+		actions = append(actions, button("Replace", control.ButtonPrimary, act(func() { w.replace(src) })))
+	case len(v.Warnings) > 0:
+		actions = append(actions, button("Import only", control.ButtonPrimary, only))
+	default:
+		actions = append(actions, button("Import only", control.ButtonNormal, only), button("Import and apply", control.ButtonPrimary, act(func() { w.add(src, d.name, true) })))
+	}
+	return overlay.Dialog{Title: title, Width: 480, Actions: actions, Content: column(rows...)}
 }
 
 func themed(f func(*theme.Theme) gowaku.Widget) gowaku.Widget {
@@ -354,11 +419,7 @@ func (s *appState) more(ctx gowaku.BuildContext, id string) {
 	}
 	items := []overlay.MenuItem{
 		item("Rename...", func() { s.rename(e) }),
-		item("Replace with a new export...", func() {
-			s.pickExport(func(path string) {
-				s.background("Importing", func() error { _, err := s.app.Backend.Reimport(id, path); return err }, changed)
-			})
-		}),
+		item("Replace with a new version...", func() { s.pick(func(paths []string) { s.preview(paths, &e, changed) }) }),
 	}
 	if len(e.Versions) > 1 {
 		var versions []overlay.MenuItem
@@ -392,7 +453,7 @@ func (s *appState) rename(e library.Entry) {
 
 func (s *appState) remove(e library.Entry) {
 	s.dialog(func(dismiss func()) overlay.Dialog {
-		return overlay.Dialog{Title: "Remove " + e.Name + "?", Message: "This removes the copy in the library. Your original export from Cavern stays where it is.",
+		return overlay.Dialog{Title: "Remove " + e.Name + "?", Message: "This removes the copy in the library. Your original files stay where they are.",
 			Actions: []gowaku.Widget{button("Cancel", control.ButtonNormal, dismiss), button("Remove", control.ButtonDanger, then(dismiss, func() {
 				s.background("", func() error { return s.app.Backend.Remove(e.ID) }, nil)
 			}))}}

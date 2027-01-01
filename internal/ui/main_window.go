@@ -129,7 +129,7 @@ func (m Main) shortcuts(ctx gowaku.BuildContext) []interact.Action {
 		{Label: "Filters on", Shortcut: interact.Shortcut{Key: input.KeyF}, OnInvoke: to(engine.Filtered)},
 		{Label: "Bypass", Shortcut: interact.Shortcut{Key: input.KeyB}, OnInvoke: to(engine.Bypassed)},
 		{Label: "Go back to the previous profile", Shortcut: ctrl(input.KeyZ), OnInvoke: undo},
-		{Label: "Import a Cavern export", Shortcut: ctrl(input.KeyO), OnInvoke: m.pick()},
+		{Label: "Import a correction", Shortcut: ctrl(input.KeyO), OnInvoke: m.pick()},
 		{Label: "Choose and test the output", Shortcut: ctrl(input.KeyP), OnInvoke: m.Actions.Output},
 		{Label: "Turn the filters off", Shortcut: ctrl(input.KeyT), OnInvoke: running(m.Actions.Off)},
 		{Label: "Close the window, the filters stay on", Shortcut: ctrl(input.KeyQ), OnInvoke: m.Actions.Close},
@@ -160,7 +160,7 @@ func (m Main) help(ctx gowaku.BuildContext) {
 				}})
 			}
 			for _, s := range []string{
-				"You can also drop a Cavern export on the window.",
+				"You can also drop your correction on the window.",
 				"The volume keys work as usual while the filters are on.",
 				"If the sound stays away after a crash, type in a terminal: easycamilla restore",
 			} {
@@ -291,7 +291,7 @@ func label(s string, st text.Style, c geom.Color) gowaku.Widget {
 
 func (m Main) header(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 	s, c := m.State.Status, th.Color
-	name, detail := "No filters active", "Choose a profile below, or import an export from Cavern."
+	name, detail := "No filters active", "Choose a profile below, or import a correction."
 	if last := m.last(); s.Profile == nil && last != "" {
 		detail = "Last used: " + last
 	}
@@ -368,7 +368,7 @@ func (m Main) mainSwitch(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget
 	}
 	return basic.Column{Cross: layout.CrossStretch, Children: []gowaku.Widget{
 		basic.Container{Color: th.Color.Card, Border: paint.Stroke{Color: th.Color.Hair, Width: 1}, Radius: 16, Padding: geom.All(4), Child: basic.Row{Spacing: theme.Space4, Children: []gowaku.Widget{
-			half(engine.Filtered, "Filters on", "With room correction"),
+			half(engine.Filtered, "Filters on", "With your correction"),
 			half(engine.Bypassed, "Bypassed", "Original sound"),
 		}}},
 	}}
@@ -411,8 +411,8 @@ func (m Main) library(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 		body = basic.SizedBox{}
 	} else if len(rows) == 0 {
 		body = basic.Padding{Insets: geom.Symmetric(0, 28), Child: basic.Column{Spacing: theme.Space4, Cross: layout.CrossStretch, Children: []gowaku.Widget{
-			basic.Center{Child: label("Drop a Cavern export here", th.Text.Headline, c.Ink)},
-			basic.Center{Child: label("In Cavern QuickEQ, export for CamillaDSP. Then drop the folder or the .yml file here, or press Ctrl+O.", th.Text.Caption, c.Ink2)},
+			basic.Center{Child: label("Drop your correction here", th.Text.Headline, c.Ink)},
+			basic.Center{Child: label("A CamillaDSP export from Cavern QuickEQ, or WAV files with filters from any program. Or press Ctrl+O.", th.Text.Caption, c.Ink2)},
 		}}}
 	}
 	return basic.Column{Spacing: theme.Space10, Cross: layout.CrossStretch, Children: []gowaku.Widget{

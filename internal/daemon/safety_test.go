@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"easycamilla/internal/fakeaudio"
+	"easycamilla/internal/importer"
 	"easycamilla/internal/library"
 	"easycamilla/internal/session"
 	"easycamilla/internal/system"
@@ -58,7 +59,7 @@ func newDaemon(t *testing.T) *daemon {
 		t.Fatal(err)
 	}
 	for name, gain := range map[string]float32{"soft": .1, "medium": .5} {
-		if _, err := d.lib.Import(export(t, gain), name); err != nil {
+		if _, err := d.lib.Import(importer.Source{Paths: []string{export(t, gain)}}, name); err != nil {
 			t.Fatal(err)
 		}
 	}

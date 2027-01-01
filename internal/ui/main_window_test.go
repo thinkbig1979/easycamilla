@@ -55,7 +55,7 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 	}{
 		"on":            {sample(engine.Filtered), false, []string{"Space", "Ctrl+O", "Close, filters stay on", "All keys (F1)", "Turn off"}, ""},
 		"bypassed-dark": {sample(engine.Bypassed), true, []string{"Space"}, ""},
-		"first-start":   {State{Loaded: true}, false, []string{"Drop a Cavern export here", "Close"}, "Space"},
+		"first-start":   {State{Loaded: true}, false, []string{"Drop your correction here", "Close"}, "Space"},
 		"muted":         {change(func(s *State) { s.Outputs[0].Muted = true }), false, []string{"Speaker is muted"}, ""},
 		"not-in-use":    {change(func(s *State) { s.Status.InUse = false }), false, []string{"You are not hearing the filters"}, ""},
 		"unplugged":     {change(func(s *State) { s.Status.State = session.Waiting; s.Status.Path = "" }), false, []string{"Speaker is not connected", "Turn off"}, "Space"},

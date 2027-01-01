@@ -126,20 +126,56 @@ func (c *Client) CanRemove(id string) error {
 	return nil
 }
 
-// Preview is the result of a check of an export, before it is imported.
+// Preview is the result of a check of a correction, before it is imported.
 type Preview struct {
 	Name     string
+	Kind     importer.Kind
 	Facts    []string
 	Warnings []string
+	// Sides are the filters of a WAV import, the left one first. Ask is set if
+	// the user must choose: the import refuses to guess.
+	Sides []string
+	Ask   bool
+	// AskBoth is set if the user must say that one filter is for both sides.
+	AskBoth bool
 }
 
-func (c *Client) Check(path string) (Preview, error) {
-	p, err := importer.Load(path)
+func (c *Client) Check(src importer.Source) (Preview, error) {
+	p, err := importer.Open(src)
 	if err != nil {
 		return Preview{}, err
 	}
-	a := analysis.Analyse(p)
-	v := Preview{Name: p.Name, Warnings: p.Warnings}
+	a := analysis.Analyse(p.Profile)
+	v := Preview{Name: p.Name, Kind: p.Kind, Warnings: p.Warnings, Sides: p.Sides, Ask: p.Ask, AskBoth: p.AskBoth}
+	if p.Kind == importer.Cavern {
+		v.Facts = sides(p.Profile)
+	}
+	v.Facts = append(v.Facts, fmt.Sprintf("FIR filters for %g kHz, all files are complete", float64(p.Rate)/1000))
+	if a.Trim < -1 {
+		v.Facts = append(v.Facts, fmt.Sprintf("The filters make the sound %.0f dB softer, bypass is matched to that", -a.Trim))
+	}
+	if a.Attenuation < 0 {
+		v.Facts = append(v.Facts, fmt.Sprintf("Lowered by %.1f dB to prevent overload", -a.Attenuation))
+	}
+	if len(p.Channels) != 2 {
+		v.Warnings = append(v.Warnings, "Only stereo can be used for now")
+	}
+	if rate, err := system.GraphRate(); err == nil && rate != p.Rate {
+		v.Warnings = append(v.Warnings, wrongRate(p.Kind, float64(rate)/1000))
+	}
+	return v, nil
+}
+
+func wrongRate(k importer.Kind, khz float64) string {
+	from := ""
+	if k == importer.Cavern {
+		from = " from Cavern"
+	}
+	return fmt.Sprintf("Your audio system runs at %g kHz. Export at that rate%s to use these filters", khz, from)
+}
+
+// sides tells which files each speaker gets.
+func sides(p *importer.Profile) (facts []string) {
 	for ch, chain := range p.Channels {
 		var names []string
 		for _, f := range chain {
@@ -153,22 +189,9 @@ func (c *Client) Check(path string) (Preview, error) {
 		if len(p.Channels) == 2 {
 			side = []string{"Left", "Right"}[ch]
 		}
-		v.Facts = append(v.Facts, side+": "+strings.Join(names, " + "))
+		facts = append(facts, side+": "+strings.Join(names, " + "))
 	}
-	v.Facts = append(v.Facts, fmt.Sprintf("FIR filters for %g kHz, all files are complete", float64(p.Rate)/1000))
-	if a.Trim < -1 {
-		v.Facts = append(v.Facts, fmt.Sprintf("The filters make the sound %.0f dB softer, bypass is matched to that", -a.Trim))
-	}
-	if a.Attenuation < 0 {
-		v.Facts = append(v.Facts, fmt.Sprintf("Lowered by %.1f dB to prevent overload", -a.Attenuation))
-	}
-	if len(p.Channels) != 2 {
-		v.Warnings = append(v.Warnings, "Only stereo can be used for now")
-	}
-	if rate, err := system.GraphRate(); err == nil && rate != p.Rate {
-		v.Warnings = append(v.Warnings, fmt.Sprintf("Your audio system runs at %g kHz. Export at that rate from Cavern to use these filters", float64(rate)/1000))
-	}
-	return v, nil
+	return facts
 }
 
 func (c *Client) Doctor() ([]system.Finding, error) { return daemon.Doctor(c.Dirs) }

@@ -10,10 +10,12 @@ import (
 
 	"github.com/bankai-tensei/gowaku/gowakutest"
 	"github.com/bankai-tensei/gowaku/input"
+	"github.com/bankai-tensei/gowaku/semantics"
 
 	"easycamilla/internal/client"
 	"easycamilla/internal/daemon"
 	"easycamilla/internal/engine"
+	"easycamilla/internal/importer"
 	"easycamilla/internal/library"
 	"easycamilla/internal/session"
 	"easycamilla/internal/system"
@@ -73,18 +75,30 @@ func (f *fake) Call(q daemon.Request) (daemon.Response, error) {
 	}
 	return daemon.Response{}, nil
 }
-func (f *fake) Check(path string) (client.Preview, error) {
-	f.add("check %s", path)
+
+// given is a source as the log shows it.
+func given(src importer.Source) string {
+	s := strings.Join(src.Paths, " + ")
+	if src.Left != "" {
+		s += " (left: " + src.Left + ")"
+	}
+	if src.Both {
+		s += " (both)"
+	}
+	return s
+}
+func (f *fake) Check(src importer.Source) (client.Preview, error) {
+	f.add("check %s", given(src))
 	return f.preview, f.fail
 }
-func (f *fake) Import(path, name string) (library.Entry, error) {
-	f.add("import %s as %s", path, name)
+func (f *fake) Import(src importer.Source, name string) (library.Entry, error) {
+	f.add("import %s as %s", given(src), name)
 	e := library.Entry{ID: "new", Name: name, Current: 1, Versions: []library.Version{{Number: 1, Rate: 48000, Channels: 2, Imported: time.Now()}}}
 	f.list = append(f.list, e)
 	return e, nil
 }
-func (f *fake) Reimport(id, path string) (library.Entry, error) {
-	f.add("reimport %s %s", id, path)
+func (f *fake) Reimport(id string, src importer.Source) (library.Entry, error) {
+	f.add("reimport %s %s", id, given(src))
 	return f.list[0], nil
 }
 func (f *fake) Use(id string, v int) (library.Entry, error) {
@@ -152,7 +166,7 @@ func TestFromDropToSound(t *testing.T) {
 	tt.Key(input.KeyA, input.ModControl)
 	tt.Type("My f b desk") // f, b and Space are shortcuts, but not here
 	tap(tt, "Import and apply")
-	f.expect(t, "check /x/r.yml", "import /x/r.yml as My f b desk", "apply new")
+	f.expect(t, "check /x/r FL.wav + /x/r.yml + /x/r FR.wav", "import /x/r FL.wav + /x/r.yml + /x/r FR.wav as My f b desk", "apply new")
 	sees(t, tt, "Running", "Turn off")
 	tt.Key(input.KeySpace, 0)
 	tt.Key(input.KeyB, 0)
@@ -208,17 +222,17 @@ func TestProfileMenu(t *testing.T) {
 	tt.Key(input.KeyEnter, 0)
 	tt.Advance(time.Second)
 	f.expect(t, "rename a New")
-	tap(tt, "More", "Replace with a new export...")
+	tap(tt, "More", "Replace with a new version...")
 	tt.FileDialog().Choose("/y/r.yml")
 	tt.Advance(time.Second)
-	f.expect(t, "reimport a /y/r.yml") // not active: nothing to apply
+	f.expect(t, "check /y/r.yml", "reimport a /y/r.yml") // not active: nothing to apply
 	tap(tt, "More", "Versions", "Version 1, 1 Jan 0001")
 	f.expect(t, "use a 1")
 	tap(tt, "More", "Remove...", "Cancel")
 	f.expect(t)
 	tap(tt, "More", "Remove...", "Remove")
 	f.expect(t, "remove a")
-	sees(t, tt, "Drop a Cavern export here")
+	sees(t, tt, "Drop your correction here")
 
 	f = &fake{list: profiles("a")}
 	_, _ = f.Call(daemon.Request{Op: "apply", Profile: daemon.Ref{ID: "a"}})
@@ -284,7 +298,75 @@ func TestErrorsAreShown(t *testing.T) {
 	tap(tt, "Apply")
 	sees(t, tt, "That did not work", "The filters are for 44100 Hz")
 	tap(tt, "Close")
+	f.fail = errors.New("only.wav has one channel")
 	tt.DropFiles("Library", "/x/only.wav")
 	tt.Advance(time.Second)
-	sees(t, tt, ".yml file is missing")
+	sees(t, tt, "Only.wav has one channel")
+}
+
+func off(tt *gowakutest.Tester, label string) bool {
+	n, ok := tt.Find(label)
+	return ok && n.State&semantics.Disabled != 0
+}
+
+// Clear names: the dialog shows which file goes where, and can swap them.
+func TestSwapTheSides(t *testing.T) {
+	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"x L.wav", "x R.wav"}}}
+	tt := start(t, f)
+	tt.DropFiles("Library", "/x/x L.wav", "/x/x R.wav")
+	tt.Advance(time.Second)
+	sees(t, tt, "Left: x L.wav", "Right: x R.wav")
+	shot(tt, "import-wav")
+	tap(tt, "Swap left and right")
+	sees(t, tt, "Left: x R.wav", "Right: x L.wav")
+	tap(tt, "Import only")
+	f.expect(t, "check /x/x L.wav + /x/x R.wav", "import /x/x L.wav + /x/x R.wav (left: x R.wav) as Desk")
+}
+
+// Unclear names: no import without an answer.
+func TestUnclearSidesAreAsked(t *testing.T) {
+	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"one.wav", "two.wav"}, Ask: true}}
+	tt := start(t, f)
+	tt.DropFiles("Library", "/x/one.wav", "/x/two.wav")
+	tt.Advance(time.Second)
+	sees(t, tt, "Which filter is for the left speaker?")
+	shot(tt, "import-sides")
+	for _, b := range []string{"Import only", "Import and apply"} {
+		if !off(tt, b) {
+			t.Errorf("%s works without an answer", b)
+		}
+	}
+	tap(tt, "two.wav")
+	sees(t, tt, "Left: two.wav", "Right: one.wav")
+	tap(tt, "Import and apply")
+	f.expect(t, "check /x/one.wav + /x/two.wav", "import /x/one.wav + /x/two.wav (left: two.wav) as Desk", "apply new")
+}
+
+// A new version can need the same answer.
+func TestReplaceAsksForTheSidesToo(t *testing.T) {
+	f := &fake{list: profiles("a"), preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"one.wav", "two.wav"}, Ask: true}}
+	tt := start(t, f)
+	tap(tt, "More", "Replace with a new version...")
+	if !tt.FileDialog().Options().Multiple {
+		t.Error("only one file can be chosen")
+	}
+	tt.FileDialog().Choose("/y/one.wav", "/y/two.wav")
+	tt.Advance(time.Second)
+	sees(t, tt, "Replace Profile a?")
+	tap(tt, "one.wav", "Replace")
+	f.expect(t, "check /y/one.wav + /y/two.wav", "reimport a /y/one.wav + /y/two.wav (left: one.wav)")
+}
+
+func TestOneFilterForBothSides(t *testing.T) {
+	f := &fake{preview: client.Preview{Name: "HD 600", Kind: importer.WAV, Sides: []string{"HD 600.wav"}, AskBoth: true}}
+	tt := start(t, f)
+	tt.DropFiles("Library", "/x/HD 600.wav")
+	tt.Advance(time.Second)
+	sees(t, tt, "This is one filter")
+	shot(tt, "import-both")
+	if !off(tt, "Import only") || !off(tt, "Import and apply") {
+		t.Error("imports without an answer")
+	}
+	tap(tt, "Use it for both sides", "Import and apply")
+	f.expect(t, "check /x/HD 600.wav", "import /x/HD 600.wav (both) as HD 600", "apply new")
 }

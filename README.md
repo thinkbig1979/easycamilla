@@ -2,7 +2,7 @@
 
 ![AI-assisted: Claude Code](https://img.shields.io/badge/AI--assisted-Claude%20Code-D97757) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-You measured your room with [Cavern QuickEQ](https://github.com/VoidXH/Cavern) and it gave you a folder of filters for [CamillaDSP](https://github.com/HEnquist/camilladsp). EasyCamilla puts those filters to work on a Linux desktop, without you writing a configuration file. Drop the folder on the window and choose "Import and apply". Then press Space to hear what the filters do.
+You have a ready-made correction for your room, speakers or headphones: an export from [Cavern QuickEQ](https://github.com/VoidXH/Cavern), or WAV files with filters from any other program. EasyCamilla puts it to work on a Linux desktop with [CamillaDSP](https://github.com/HEnquist/camilladsp), without you writing a configuration file. Drop the files on the window and choose "Import and apply". Then press Space to hear what the filters do.
 
 ![The main window, with the filters on](Supporting-Docs/screenshots/on.png)
 
@@ -17,8 +17,8 @@ EasyCamilla is an independent project. It is not part of Cavern or CamillaDSP.
 ## What it can't do
 
 - It plays stereo only. Surround exports are refused, and so are outputs with more than two channels: choose a stereo profile for those in your sound settings.
-- It reads one thing: the export that Cavern QuickEQ makes for CamillaDSP.
-- The filters must have the sample rate of your audio system, usually 48 kHz. Set that in Cavern before you export.
+- It reads two things: the export that Cavern QuickEQ makes for CamillaDSP, and WAV files with filters (FIR, also called impulse responses).
+- The filters must have the sample rate of your audio system, usually 48 kHz. Choose that rate before you export.
 - It doesn't measure rooms or edit filters. Cavern does the first, and [CamillaGUI](https://github.com/HEnquist/camillagui-backend) is the tool for the second.
 - While the filters run, other programs can't control or monitor the CamillaDSP that EasyCamilla started. Where your system doesn't allow that protection, the window and `easycamilla doctor` say so.
 - Sound arrives about a tenth of a second later. You won't notice with music, but you might with video or games.
@@ -53,9 +53,13 @@ Open EasyCamilla from your menu. If you don't have CamillaDSP, it offers to down
 
 ## Use
 
-1. In Cavern QuickEQ, export your filters for CamillaDSP. You get a `.yml` file and one WAV file per channel. Keep them together in one folder.
-2. Drop that folder on the window, or press Ctrl+O and choose the `.yml` file. EasyCamilla keeps its own copy.
+1. Get your correction as files:
+   - From Cavern QuickEQ, export for CamillaDSP. You get a `.yml` file and one WAV file per channel. Keep them together in one folder.
+   - From another program, export WAV files with the filters: one stereo file, or one file for left and one for right.
+2. Drop the folder or the files on the window, or press Ctrl+O and choose them. EasyCamilla keeps its own copy.
 3. Choose "Import and apply", and play some music.
+
+EasyCamilla takes left and right from the last word of the file names: L, R, FL, FR, left or right. If the names don't say it, you choose. A single filter with one channel, as many headphone corrections have, is used for both sides after you confirm that.
 
 Before you judge anything, click "Change" next to the output name and play the two test beeps. If left and right are swapped, each speaker gets the other one's filter. The same dialog lets you move the sound to another device while the music plays. That never makes it louder: a device that is set higher is turned down first, and a mute stays.
 

@@ -1,5 +1,5 @@
-// easycamilla applies Cavern room correction with CamillaDSP, and switches it
-// on and off while you listen.
+// easycamilla applies room correction and other ready-made corrections with
+// CamillaDSP, and switches them on and off while you listen.
 package main
 
 import (
@@ -40,13 +40,13 @@ Listen
   off                          stop, and restore the normal sound
 
 Profiles
-  check <export>               check a Cavern export, change nothing
-  import <export> [name]       copy an export to the library
+  check <files>                check a correction, change nothing
+  import <files> [name]        copy a correction to the library
   list                         show the library
   apply <profile>              use a profile, also after a restart
   start                        turn the last profile on again
   undo                         go back to the previous profile
-  reimport <profile> <export>  add a new version of a profile
+  reimport <profile> <files>   add a new version of a profile
   use <profile> <version>      make another version current
   rename <profile> <name>
   remove <profile>
@@ -64,20 +64,31 @@ Settings
   version
 
 -y before the command answers yes to questions about louder sound.
-<export> is the .yml file from Cavern, or its folder.
+<files> is one of these, or a folder that holds just that:
+  the .yml file of a Cavern export
+  a stereo WAV file with filters, or one WAV file for left and one for right
+
+If the names do not say which filter is for the left speaker, you are asked.
+In a script, answer before the command:
+  -left <file>   this one is for the left speaker. In a stereo file: -left 1 or 2
+  -both          use the only filter for both sides
 `
 
 // version is set by scripts/package.sh.
 var version = "development"
 
 var (
-	app *client.Client
-	yes bool
+	app  *client.Client
+	yes  bool
+	left string // answers to the questions of an import
+	both bool
 )
 
 func main() {
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.BoolVar(&yes, "y", false, "")
+	flag.StringVar(&left, "left", "", "")
+	flag.BoolVar(&both, "both", false, "")
 	flag.Parse()
 	if err := run(flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
@@ -97,8 +108,8 @@ func run(args []string) (err error) {
 		os.Exit(2)
 	}
 	cmd, args := args[0], args[1:]
-	arity := map[string][2]int{"listen": {}, "on": {}, "bypass": {}, "toggle": {}, "status": {}, "off": {}, "check": {1, 1},
-		"import": {1, 2}, "list": {}, "apply": {1, 1}, "undo": {}, "start": {}, "reimport": {2, 2}, "use": {2, 2}, "rename": {2, 2},
+	arity := map[string][2]int{"listen": {}, "on": {}, "bypass": {}, "toggle": {}, "status": {}, "off": {}, "check": {1, 2},
+		"import": {1, 3}, "list": {}, "apply": {1, 1}, "undo": {}, "start": {}, "reimport": {2, 3}, "use": {2, 2}, "rename": {2, 2},
 		"remove": {1, 1}, "match": {1, 1}, "offset": {1, 1}, "output": {1, 1}, "outputs": {}, "test": {1, 1}, "service": {1, 1}, "restore": {}, "daemon": {}, "leave": {}, "doctor": {}, "install-engine": {}, "version": {}, "help": {}}
 	if n, ok := arity[cmd]; !ok || len(args) < n[0] || len(args) > n[1] {
 		flag.Usage()
@@ -130,17 +141,28 @@ func run(args []string) (err error) {
 		}
 		return err
 	case "check":
-		p, err := importer.Load(args[0])
+		src, rest := source(args)
+		if len(rest) > 0 {
+			return fmt.Errorf("check one correction at a time, %s is too much", rest[0])
+		}
+		b, err := importer.Open(src)
 		if err != nil {
 			return err
 		}
-		report(p)
+		report(b)
 	case "import":
+		src, rest := source(args)
 		name := ""
-		if len(args) == 2 {
-			name = args[1]
+		if len(rest) > 1 {
+			return errors.New("too many names. Put a name with spaces between quotes")
+		} else if len(rest) == 1 {
+			name = rest[0]
 		}
-		e, err := app.Import(args[0], name)
+		src, err := answered(src)
+		if err != nil {
+			return err
+		}
+		e, err := app.Import(src, name)
 		if err != nil {
 			return err
 		}
@@ -171,7 +193,7 @@ func run(args []string) (err error) {
 			fmt.Printf("%s %-24s %-28s version %d of %d, %d Hz, imported %s\n", mark, e.ID, e.Name, e.Current, len(e.Versions), v.Rate, v.Imported.Format("2006-01-02 15:04"))
 		}
 		if len(list) == 0 && err == nil {
-			fmt.Println("The library is empty. Add an export: easycamilla import <export>")
+			fmt.Println("The library is empty. Add a correction: easycamilla import <files>")
 		}
 		return err
 	case "apply":
@@ -195,7 +217,14 @@ func run(args []string) (err error) {
 		if err != nil {
 			return err
 		}
-		if e, err = app.Reimport(e.ID, args[1]); err != nil {
+		src, rest := source(args[1:])
+		if len(rest) > 0 {
+			return fmt.Errorf("one version at a time, %s is too much", rest[0])
+		}
+		if src, err = answered(src); err != nil {
+			return err
+		}
+		if e, err = app.Reimport(e.ID, src); err != nil {
 			return err
 		}
 		fmt.Printf("%q now has version %d. To use it: easycamilla apply %s\n", e.Name, e.Current, e.ID)
@@ -226,7 +255,7 @@ func run(args []string) (err error) {
 		if err := app.CanRemove(e.ID); err != nil {
 			return err
 		}
-		if !confirm(fmt.Sprintf("Remove %q with %d version(s) from the library? Your original export stays.", e.Name, len(e.Versions))) {
+		if !confirm(fmt.Sprintf("Remove %q with %d version(s) from the library? Your original files stay.", e.Name, len(e.Versions))) {
 			return errors.New("cancelled")
 		}
 		return app.Remove(e.ID)
@@ -332,7 +361,7 @@ func doctor() error {
 	if err == nil && missing > 0 {
 		return fmt.Errorf("%d thing(s) to fix, then run: easycamilla doctor", missing)
 	} else if err == nil {
-		fmt.Println("\nThis computer is ready. Next: easycamilla import <export>")
+		fmt.Println("\nThis computer is ready. Next: easycamilla import <files>")
 	}
 	return err
 }
@@ -362,12 +391,50 @@ func ask(q daemon.Request) (daemon.Response, error) {
 }
 
 func confirm(question string) bool {
-	if yes {
-		return true
-	}
-	fmt.Print(question, " [y/N] ")
+	return yes || strings.EqualFold(answer(question+" [y/N] "), "y")
+}
+
+func answer(question string) string {
+	fmt.Print(question)
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	return strings.EqualFold(strings.TrimSpace(line), "y")
+	return strings.TrimSpace(line)
+}
+
+// source takes the files of a correction from the arguments: one, or two WAV
+// files. The rest is something else, such as a name.
+func source(args []string) (src importer.Source, rest []string) {
+	n := 1
+	isWav := func(s string) bool { return strings.HasSuffix(strings.ToLower(s), ".wav") }
+	if len(args) > 1 && isWav(args[0]) && isWav(args[1]) {
+		n = 2
+	}
+	return importer.Source{Paths: args[:n], Left: left, Both: both}, args[n:]
+}
+
+// answered asks what the files do not say. -y is no answer to this.
+func answered(src importer.Source) (importer.Source, error) {
+	b, err := importer.Open(src)
+	if err != nil {
+		return src, err
+	}
+	switch {
+	case b.Ask:
+		switch answer(fmt.Sprintf("Which filter is for the LEFT speaker?\n  1  %s\n  2  %s\nType 1 or 2: ", b.Sides[0], b.Sides[1])) {
+		case "1":
+			src.Left = b.Sides[0]
+		case "2":
+			src.Left = b.Sides[1]
+		default:
+			return src, fmt.Errorf("nothing is imported: %w. In a script, use: easycamilla -left <file> import ...", importer.ErrSides)
+		}
+		fmt.Println()
+	case b.AskBoth:
+		if !strings.EqualFold(answer("This is one filter: "+b.Sides[0]+". Use it for both sides? [y/N] "), "y") {
+			return src, fmt.Errorf("nothing is imported: %w. In a script, use: easycamilla -both import ...", importer.ErrBoth)
+		}
+		src.Both = true
+	}
+	return src, nil
 }
 
 func mutedNote(sink string) {
@@ -376,8 +443,8 @@ func mutedNote(sink string) {
 	}
 }
 
-func report(p *importer.Profile) {
-	a := analysis.Analyse(p)
+func report(b *importer.Bundle) {
+	p, a := b.Profile, analysis.Analyse(b.Profile)
 	fmt.Printf("%s: %d channels, %d Hz\n", p.Name, len(p.Channels), p.Rate)
 	for ch, chain := range p.Channels {
 		var names []string
@@ -385,6 +452,14 @@ func report(p *importer.Profile) {
 			names = append(names, f.Name)
 		}
 		fmt.Printf("  channel %d: %s, highest gain %.1f dB, loudness %.1f dB\n", ch, strings.Join(names, " + "), a.PeakGain[ch], a.Loudness[ch])
+	}
+	switch {
+	case b.Ask:
+		fmt.Printf("  %v: %s, %s. The import asks.\n", importer.ErrSides, b.Sides[0], b.Sides[1])
+	case b.AskBoth:
+		fmt.Printf("  one filter: %s. The import asks if it is for both sides.\n", b.Sides[0])
+	case len(b.Sides) == 2:
+		fmt.Printf("  left: %s\n  right: %s\n", b.Sides[0], b.Sides[1])
 	}
 	fmt.Printf("  bypass level: %.1f dB\n", a.Trim)
 	if a.Attenuation < 0 {

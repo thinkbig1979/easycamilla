@@ -6,18 +6,18 @@
 
 ## 1. Purpose
 
-EasyCamilla is a simple way to use room correction from Cavern with CamillaDSP. It is not part of either project. The about text, the website and the package description say so, and the author of CamillaDSP is asked about the name before the first public release.
+EasyCamilla is a simple way to use a ready-made correction with CamillaDSP: a Cavern export, or filters from any other program. It is not part of Cavern or CamillaDSP. The about text, the website and the package description say so, and the author of CamillaDSP is asked about the name before the first public release.
 
-Cavern measures the room and exports correction filters. This app takes that export, applies it to the system through CamillaDSP, and lets you switch the filters in and out while you listen.
+Cavern, for example, measures the room and exports correction filters. This app takes such files, applies them to the system through CamillaDSP, and lets you switch the filters in and out while you listen.
 
 The whole workflow:
 
-1. **Import:** drop the Cavern export on the window.
+1. **Import:** drop the correction on the window.
 2. **Apply:** press one button.
 3. **Listen:** press Space to hear the sound with and without the filters.
 
 ### In scope
-- Import the export that Cavern QuickEQ makes for CamillaDSP.
+- Import the export that Cavern QuickEQ makes for CamillaDSP, and WAV files with filters.
 - Check them, apply them, and prove that they are active.
 - Bypass them at matched loudness, without clicks.
 - Keep a library of imports, such as "Laptop desk", and switch between them.
@@ -97,11 +97,12 @@ One window, no navigation. Secondary functions open as dialogs.
 - The `listen` screen in the terminal follows the same rules.
 
 ### Import
-- Drop the `.yml` file or the whole folder anywhere on the window, or use **Import**.
-- One dialog shows the name (default: folder name), the channel mapping, and the check results in plain words. Its buttons are **Import and apply**, **Import only** and **Cancel**.
+- Drop the files or the whole folder anywhere on the window, or use **Import**.
+- One dialog shows the name (default: the name of the file, or of the folder for a Cavern export), which file goes left and right, and the check results in plain words. Its buttons are **Import and apply**, **Import only** and **Cancel**.
+- Left and right are never guessed. If the files do not say it, the dialog asks, and the import buttons work after the answer. With clear names, a button swaps the sides. The terminal asks the same, and `-left` and `-both` answer it in a script. The library itself refuses an import without the answer.
 
 ### Library
-- Each row offers Apply, Rename, Re-import and Remove. Remove asks first.
+- Each row offers Apply, Rename, Replace with a new version, and Remove. Remove asks first. A replacement can be of another kind, and asks the same questions as an import.
 - Re-importing keeps the previous version, so you can return to it. The row of the active profile shows the version that plays.
 
 ### First-run setup
@@ -122,6 +123,10 @@ One window, no navigation. Secondary functions open as dialogs.
 | Input | Handling | Release |
 | --- | --- | --- |
 | Cavern CamillaDSP export (`.yml` + WAV) | Main route | 1 |
+| One stereo WAV file, or two mono files with the same rate | Left and right from the last word of the names (L, R, FL, FR, left, right, in any case). Channel 1 of a stereo file is left. Not clear: ask | 2 |
+| One mono WAV file | Ask if it is for both sides. Refused if its name says one side | 2 |
+
+In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. More than one candidate is refused, with the request to choose the files themselves. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
 
 If a file contains anything the app cannot carry over exactly, the import stops and names it. Nothing is dropped silently.
 
@@ -132,12 +137,15 @@ If a file contains anything the app cannot carry over exactly, the import stops 
 4. Run the checks in 4.3.
 5. Copy the originals to the library with SHA-256 checksums. Later changes in Downloads cannot affect the system.
 
+Corrections other than a Cavern export are stored twice: the files of the user, untouched, in `original/`, and what we made of them in a folder named after the sample rate. That is a `.yml` as Cavern writes it, with one mono WAV per side in 64-bit float, so nothing is rounded. Everything after the import sees one kind of profile, and an update of the app does not change the sound of a stored one.
+
 ### 4.3 Checks
 
 | Check | On failure |
 | --- | --- |
 | All referenced files exist and are readable | Block |
 | WAV has samples, all finite, not all zero | Block |
+| WAV without `.yml`: at most 64 MB, 262,144 samples per channel, 8 to 768 kHz, and a sum of the samples between -100 and +100 dB | Block |
 | WAV sample rate equals the engine rate | Block |
 | Channel count and indexes fit the system | Block |
 | Labels agree with indexes (FL = 0, FR = 1) | Block |
@@ -273,7 +281,7 @@ Without the filters and the app's volume, the same music can be far louder: the 
 
 | Package | Responsibility |
 | --- | --- |
-| `importer` | Parse Cavern and CamillaDSP files |
+| `importer` | Parse Cavern exports and WAV filters, and split them per side |
 | `analysis` | Peak gain, loudness trim, filter delay |
 | `library` | Stored originals, checksums, versions |
 | `generator` | Profile + system settings -> full configuration. Pure function |

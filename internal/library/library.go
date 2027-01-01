@@ -1,5 +1,5 @@
-// Package library keeps copies of imported Cavern exports, so that later
-// changes to the originals cannot affect the sound.
+// Package library keeps copies of imported corrections, so that later changes
+// to the originals cannot affect the sound.
 package library
 
 import (
@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 type Version struct {
 	Number   int               `json:"number"`
+	Kind     importer.Kind     `json:"kind,omitempty"`
 	Imported time.Time         `json:"imported"`
 	Source   string            `json:"source"`
 	File     string            `json:"file"`   // the .yml, relative to the version folder
@@ -136,9 +138,9 @@ func (l *Library) Find(key string) (Entry, error) {
 	return Entry{}, fmt.Errorf("%q fits %d profiles, rename one of them", key, len(byName))
 }
 
-// Import checks an export and stores it as a new profile.
-func (l *Library) Import(path, name string) (e Entry, err error) {
-	p, err := importer.Load(path)
+// Import checks a correction and stores it as a new profile.
+func (l *Library) Import(src importer.Source, name string) (e Entry, err error) {
+	p, err := read(src)
 	if err != nil {
 		return e, err
 	}
@@ -176,9 +178,9 @@ func (l *Library) Import(path, name string) (e Entry, err error) {
 	return e, err
 }
 
-// Reimport stores an export as a new version and makes it current.
-func (l *Library) Reimport(id, path string) (e Entry, err error) {
-	p, err := importer.Load(path)
+// Reimport stores a correction as a new version and makes it current.
+func (l *Library) Reimport(id string, src importer.Source) (e Entry, err error) {
+	p, err := read(src)
 	if err != nil {
 		return e, err
 	}
@@ -191,44 +193,75 @@ func (l *Library) Reimport(id, path string) (e Entry, err error) {
 	return e, err
 }
 
-// add copies the export into a new version folder, and verifies the copy.
-func (l *Library) add(e *Entry, p *importer.Profile) error {
+// contents are the files of a version, by their name in its folder, and the
+// main one. Of a Cavern export, those are the files of the user. For another
+// correction we make the .yml and the filters, next to the originals.
+func contents(b *importer.Bundle) (files map[string][]byte, main string, err error) {
+	files = map[string][]byte{}
+	if b.Kind != importer.Cavern {
+		for _, o := range b.Originals {
+			files[filepath.Join("original", filepath.FromSlash(o.Name))] = o.Data
+		}
+		return files, addMade(files, b), nil
+	}
+	from := filepath.Dir(b.File)
+	paths := []string{b.File}
+	for _, chain := range b.Channels {
+		for _, f := range chain {
+			if f.Path != "" {
+				paths = append(paths, f.Path)
+			}
+		}
+	}
+	for _, path := range paths {
+		rel, err := filepath.Rel(from, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			return nil, "", fmt.Errorf("%s is outside the folder of the export", path)
+		}
+		if files[rel] != nil {
+			continue
+		}
+		if files[rel], err = os.ReadFile(path); err != nil {
+			return nil, "", err
+		}
+	}
+	return files, filepath.Base(b.File), nil
+}
+
+// addMade adds the files for one sample rate, and returns the main one.
+func addMade(files map[string][]byte, b *importer.Bundle) string {
+	dir := strconv.Itoa(b.Rate)
+	for name, data := range b.Made() {
+		files[filepath.Join(dir, name)] = data
+	}
+	return filepath.Join(dir, importer.MadeFile)
+}
+
+// add stores a correction in a new version folder, and verifies the copy.
+func (l *Library) add(e *Entry, b *importer.Bundle) error {
 	n := 1
 	if len(e.Versions) > 0 {
 		n = e.Versions[len(e.Versions)-1].Number + 1
 	}
-	from := filepath.Dir(p.File)
-	v := Version{Number: n, Imported: time.Now().Round(time.Second), Source: p.File, File: filepath.Base(p.File), Sums: map[string]string{}}
+	files, main, err := contents(b)
+	if err != nil {
+		return err
+	}
+	v := Version{Number: n, Kind: b.Kind, Imported: time.Now().Round(time.Second), Source: b.File, File: main, Sums: map[string]string{}}
 	dir := filepath.Join(l.dir, e.ID, fmt.Sprintf("v%d", n))
 	// A folder without an entry in profile.json is the rest of a failed import.
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	files := []string{p.File}
-	for _, chain := range p.Channels {
-		for _, f := range chain {
-			if f.Path != "" && !slices.Contains(files, f.Path) {
-				files = append(files, f.Path)
-			}
-		}
-	}
-	for _, file := range files {
-		rel, err := filepath.Rel(from, file)
-		if err != nil || !filepath.IsLocal(rel) {
-			return fmt.Errorf("%s is outside the folder of the export", file)
-		}
-		b, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
+	for rel, data := range files {
 		to := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 			return err
 		}
-		if err := atomicfile.Write(to, b); err != nil {
+		if err := atomicfile.Write(to, data); err != nil {
 			return err
 		}
-		sum := sha256.Sum256(b)
+		sum := sha256.Sum256(data)
 		v.Sums[rel] = hex.EncodeToString(sum[:])
 	}
 	// Read the copy: the original may have changed since it was checked.
@@ -357,4 +390,15 @@ func (l *Library) Remove(id string) error {
 		}
 		return os.RemoveAll(filepath.Join(l.dir, id))
 	})
+}
+
+// read opens a correction. What is not clear is never stored.
+func read(src importer.Source) (*importer.Bundle, error) {
+	b, err := importer.Open(src)
+	if err == nil && b.Ask {
+		err = importer.ErrSides
+	} else if err == nil && b.AskBoth {
+		err = importer.ErrBoth
+	}
+	return b, err
 }

@@ -112,7 +112,7 @@ func Doctor(engine, output string) []Finding {
 		return list
 	}
 	rate, err := GraphRate()
-	add(Finding{What: "Sample rate", OK: err == nil, Detail: fmt.Sprintf("%d Hz, export your filters from Cavern at this rate", rate), Fix: "Check that the pipewire service runs"})
+	add(Finding{What: "Sample rate", OK: err == nil, Detail: fmt.Sprintf("%d Hz, export your filters at this rate", rate), Fix: "Check that the pipewire service runs"})
 
 	all, err := sinks()
 	if !add(Finding{What: "List of outputs", OK: err == nil, Fix: "Update pactl to version 16 or later"}) {
