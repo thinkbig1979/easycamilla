@@ -114,5 +114,30 @@ for name, text, f in cases:
         freqs = np.round(np.concatenate([np.geomspace(3, 20000, 21), [50, 60, 1000]]), 3)
         v = f(rate, 2 * np.pi * freqs / rate)
         out.append({"name": name, "text": text, "rate": rate, "freq": freqs.tolist(), "re": [float(f"{x:.13g}") for x in v.real], "im": [float(f"{x:.13g}") for x in v.imag]})
+
+
+def curve(text, rate, freqs):
+    """The minimum-phase response of a GraphicEQ line, from a transform so large that its length does not matter."""
+    points = sorted(tuple(map(float, p.split())) for p in text.split(":")[1].split(";") if p.strip())
+    n = 1 << 22
+    f = np.fft.rfftfreq(n, 1 / rate)
+    x, y = np.log([a for a, _ in points]), [b for _, b in points]
+    c = np.fft.irfft(np.interp(np.log(np.maximum(f, 1e-9)), x, y) * math.log(10) / 20, n)
+    c[1 : n // 2] *= 2
+    c[n // 2 + 1 :] = 0
+    v = np.exp(np.fft.rfft(c, n))
+    return np.interp(freqs, f, v.real) + 1j * np.interp(freqs, f, v.imag)
+
+
+curves = [
+    ("a curve of AutoEq", "file:autoeq/HD 600 GraphicEQ.txt", open(os.path.join(HERE, "autoeq/HD 600 GraphicEQ.txt")).read()),
+    ("steep steps, up to +20 dB", *["GraphicEQ: 20 -16; 21 -12; 22.1 -8; 23.2 -4; 24.303 0; 25.5 4; 26.8 8; 28.1 12; 29.5 16; 31 20; 200 20; 400 12; 1000 0; 16000 -14"] * 2),
+    ("steep below 20 Hz", *["GraphicEQ: 10 -40; 20 -16; 30 -6; 60 -12; 75 -3; 1000 -5; 20000 -11"] * 2),
+]
+for name, text, full in curves:
+    for rate in (44100, 48000, 96000, 192000):
+        freqs = np.round(np.geomspace(12, 20000, 40), 3)
+        v = curve(full, rate, freqs)
+        out.append({"name": name, "text": text, "rate": rate, "curve": True, "freq": freqs.tolist(), "re": [float(f"{x:.9g}") for x in v.real], "im": [float(f"{x:.9g}") for x in v.imag]})
 with open(os.path.join(HERE, "golden.json"), "w") as o:
     o.write("[\n" + ",\n".join(json.dumps(c, separators=(",", ":")) for c in out) + "\n]\n")

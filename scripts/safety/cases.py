@@ -1078,6 +1078,9 @@ def text_file():
     app("-y", "off")
     sh("pw-metadata", "-n", "settings", "0", "clock.force-rate", "0")
     time.sleep(0.5)
+    app("import", write("curve", "Channel: L\nGraphicEQ: 100 0; 1000 -10; 10000 0\nChannel: R\nGraphicEQ: 100 -4; 10000 -4"))
+    on("-y", "apply", "curve")
+    plays("a curve", -16, -10)
     # Never louder than the original sound, whatever the file asks.
     app("import", write("loud", "Preamp: 30 dB\n"))
     on("-y", "apply", "loud")

@@ -57,6 +57,7 @@ func TestFiltersAgainstScipy(t *testing.T) {
 		Rate       int
 		Freq       []float64
 		Re, Im     []float64
+		Curve      bool // has corners, so it is followed within 0.1 dB
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) < 100 {
 		t.Fatal(len(cases), err)
@@ -76,13 +77,18 @@ func TestFiltersAgainstScipy(t *testing.T) {
 				taps, worst, top := b.Channels[ch][0].Taps, 0., 0.
 				for i, f := range c.Freq {
 					want := complex(c.Re[i], c.Im[i])
+					got := response(taps, f, float64(c.Rate))
+					if c.Curve { // at each frequency by itself
+						top, worst = 1, max(worst, cmplx.Abs(got/want-1))
+						continue
+					}
 					top = max(top, cmplx.Abs(want))
-					worst = max(worst, cmplx.Abs(response(taps, f, float64(c.Rate))-want))
+					worst = max(worst, cmplx.Abs(got-want))
 				}
 				if ch == 0 {
 					t.Logf("%-32s %6d Hz %7d taps %6.1f dB", c.Name, c.Rate, len(taps), dB(worst/top))
 				}
-				if dB(worst/top) > -100 {
+				if limit := map[bool]float64{true: -36, false: -100}[c.Curve]; dB(worst/top) > limit {
 					t.Errorf("channel %d: %.1f dB off", ch, dB(worst/top))
 				}
 				if ch == 0 && slices.Equal(taps, b.Channels[1][0].Taps) {
@@ -532,7 +538,7 @@ func FuzzText(f *testing.F) {
 func BenchmarkLongest(b *testing.B) {
 	narrow := "Filter: ON PK Fc 20 Hz Gain 12 dB Q 11\n"
 	for name, text := range map[string]string{"one": narrow, "two sides": "Channel: L\n" + narrow + "Channel: R\nPreamp: 1 dB\n" + narrow,
-		"most filters": strings.Repeat("Filter: ON PK Fc 20 Hz Gain 0.1 dB Q 10\n", maxFilters)} {
+		"curve": "GraphicEQ: 10 -40; 20 -16; 30 -6; 60 -12; 75 -3; 1000 -5; 20000 -11\n", "most filters": strings.Repeat("Filter: ON PK Fc 20 Hz Gain 0.1 dB Q 10\n", maxFilters)} {
 		for _, rate := range []int{48000, 96000, 192000} {
 			b.Run(fmt.Sprintf("%s/%d", name, rate), func(b *testing.B) {
 				for b.Loop() {
@@ -575,5 +581,51 @@ func TestFilesOfOtherPrograms(t *testing.T) {
 		if err != nil || b.Facts[0] != want.fact || strings.Join(b.Ignored, "|") != want.ignored {
 			t.Errorf("%s: %+v, %v", name, b, err)
 		}
+	}
+}
+
+func TestGraphicEQ(t *testing.T) {
+	// A space of the decimals, the order, and the end of the line do not matter.
+	same := []string{"GraphicEQ: 20 -3; 26.303 -3; 1000 4.5; 16000 0", "GraphicEQ:1000 4,5;16000 -0.0; 20 -3;26.303 -3;26.303 -3;\r\n", "GraphicEQ: 20 -5; 26.303 -5; 1000 2.5; 16000 -2\nGraphicEQ: 500 2"}
+	var first []float64
+	for _, s := range same {
+		b := mustText(t, 48000, s)
+		taps := b.Channels[0][0].Taps
+		if first == nil {
+			first = taps
+			if b.Facts[0] != "Both sides: curve with 4 points" || !b.AnyRate {
+				t.Errorf("%q", b.Facts)
+			}
+		}
+		if len(taps) != len(first) || distance(taps, first) > 1e-9 {
+			t.Errorf("%q differs by %g", s, distance(taps, first))
+		}
+		for f, want := range map[float64]float64{5: -3, 20: -3, 26: -3, 1000: 4.5, 4000: 2.25, 16000: 0, 21000: 0} {
+			if got := dB(cmplx.Abs(response(taps, f, 48000))); math.Abs(got-want) > .1 {
+				t.Errorf("%q: %.3f dB at %g Hz, want %g", s, got, f, want)
+			}
+		}
+	}
+	// One point is a volume. With filters, all of it adds up.
+	if b := mustText(t, 48000, "GraphicEQ: 100 -6\nPreamp: 2 dB"); math.Abs(flat(t, b, 1)+4) > 1e-9 {
+		t.Error("one point")
+	}
+	b := mustText(t, 48000, "GraphicEQ: 100 -6; 10000 6\nFilter: ON PK Fc 1000 Hz Gain -9 dB Q 2\nPreamp: 1 dB")
+	if got := dB(cmplx.Abs(response(b.Channels[0][0].Taps, 1000, 48000))); math.Abs(got+8) > .1 {
+		t.Errorf("curve, filter and preamp: %.3f dB", got)
+	}
+	for s, want := range map[string]string{
+		"\nGraphicEQ:": "line 2: the curve has no points", "GraphicEQ: ;": "no points", "GraphicEQ: 20": "line 1", "GraphicEQ: 20 1 2": "line 1", "GraphicEQ: 20 x": `"x"`,
+		"GraphicEQ: 0 1; 20 2": "more than 0 Hz", "GraphicEQ: -5 1": "more than 0 Hz", "GraphicEQ: 20 1; 20 2": "20 Hz is given twice", "GraphicEQ: 20 400": "400 dB is too much",
+		"GraphicEQ: 20 1, 30 2": "line 1", "graphiceq: 20 1": `"GraphicEQ"`, "GraphicEQ: 1000 -60; 1000.001 60": "too steep",
+		"GraphicEQ: " + strings.Repeat("20 1;", maxPoints+1):                       "points",
+		"GraphicEQ: 20 1; 30 2\n" + strings.Repeat("GraphicEQ: 20 1\n", maxCurves): "more than 16 GraphicEQ lines",
+	} {
+		if _, err := text(t, 48000, s); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%.60q: %v, want %q", s, err, want)
+		}
+	}
+	if b := mustText(t, 48000, "GraphicEQ: 20 -300; 30 0"); b.Rate != 48000 { // silence below 20 Hz is fine
+		t.Error(b)
 	}
 }

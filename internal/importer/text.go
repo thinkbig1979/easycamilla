@@ -26,9 +26,11 @@ import (
 const (
 	maxTextBytes = 4 << 20
 	maxLines     = 20000
-	maxFilters   = 100 // per side
-	maxFiles     = 8   // Convolution lines
-	maxDB        = 100 // of one value
+	maxFilters   = 100   // per side
+	maxFiles     = 8     // Convolution lines
+	maxDB        = 100   // of one value
+	maxPoints    = 20000 // of all curves
+	maxCurves    = 16
 	maxDelay     = 5   // seconds
 	maxListed    = 200 // ignored lines
 )
@@ -46,10 +48,9 @@ var refused = map[string]string{
 	"Eval":               "is a formula, which is not supported. Write the value itself",
 	"VSTPlugin":          "needs a plugin, which is not supported",
 	"LoudnessCorrection": "changes with the volume, which is not supported",
-	"GraphicEQ":          "is not supported yet",
 }
 
-var allowed = []string{"Preamp", "Delay", "Channel", "Filter", "Convolution"}
+var allowed = []string{"Preamp", "Delay", "Channel", "Filter", "Convolution", "GraphicEQ"}
 
 // command finds the command of a line. wrong is the right spelling, if only
 // the capitals differ.
@@ -101,6 +102,7 @@ type chain struct {
 	preamp  float64 // dB
 	filters []eqFilter
 	files   []convolution
+	curves  []curve
 	delays  []delay
 }
 
@@ -176,7 +178,7 @@ func parse(raw []byte) (*parsed, error) {
 	p := &parsed{}
 	ignore := func(format string, a ...any) { p.ignored = append(p.ignored, fmt.Sprintf(format, a...)) }
 	on := []int{0, 1} // the sides that the lines apply to
-	files := 0
+	files, points, curves := 0, 0, 0
 	for i, line := range lines {
 		n := i + 1
 		if line = strings.TrimSpace(line); line == "" {
@@ -248,6 +250,19 @@ func parse(raw []byte) (*parsed, error) {
 			}
 			f.line = n
 			each(func(_ int, c *chain) { c.filters = append(c.filters, *f) })
+		case "GraphicEQ":
+			g, err := parseCurve(value)
+			if err != nil {
+				return nil, lineError(n, "%w", err)
+			}
+			g.line = n
+			if curves++; curves > maxCurves {
+				return nil, lineError(n, "there are more than %d GraphicEQ lines", maxCurves)
+			}
+			if points += len(g.points); points > maxPoints {
+				return nil, lineError(n, "there are more than %d points", maxPoints)
+			}
+			each(func(_ int, c *chain) { c.curves = append(c.curves, g) })
 		case "Convolution":
 			if value == "" {
 				return nil, lineError(n, "the name of the WAV file is missing")
@@ -555,7 +570,8 @@ func openText(dir, name string, raw []byte, rate int) (*Bundle, error) {
 }
 
 func (c chain) same(d chain) bool {
-	return c.preamp == d.preamp && slices.Equal(c.filters, d.filters) && slices.Equal(c.files, d.files) && slices.Equal(c.delays, d.delays)
+	return c.preamp == d.preamp && slices.Equal(c.filters, d.filters) && slices.Equal(c.files, d.files) && slices.Equal(c.delays, d.delays) &&
+		slices.EqualFunc(c.curves, d.curves, func(a, b curve) bool { return a.line == b.line })
 }
 
 // side makes the FIR and the delay for a sample rate.
@@ -569,6 +585,13 @@ func (c chain) side(rate int, wavs map[string][][]float64) (s side, err error) {
 		if len(s.taps) > 2*longest(rate) {
 			return s, lineError(f.line, "all files together are too long")
 		}
+	}
+	if len(c.curves) > 0 {
+		taps, err := curveFIR(c.curves, rate)
+		if err != nil {
+			return s, err
+		}
+		s.taps = convolve(s.taps, taps)
 	}
 	s.taps = convolve(s.taps, []float64{factor(c.preamp)})
 	for _, d := range c.delays {
@@ -627,6 +650,13 @@ func (c chain) describe(wavs map[string][][]float64, delay int, rate int) string
 			name = fmt.Sprintf("%s, channel %d", name, f.channel%n+1)
 		}
 		parts = append(parts, name)
+	}
+	for _, g := range c.curves {
+		if n := len(g.points); n == 1 {
+			parts = append(parts, "curve with 1 point")
+		} else {
+			parts = append(parts, fmt.Sprintf("curve with %d points", n))
+		}
 	}
 	if c.preamp != 0 {
 		parts = append(parts, fmt.Sprintf("volume %+.3g dB", c.preamp))
