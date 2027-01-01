@@ -2,7 +2,6 @@ package importer
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -63,6 +62,8 @@ type Bundle struct {
 	Ignored []string
 	Facts   []string // what each side gets
 	AnyRate bool
+	// Converted is the sample rate of the WAV files, if that is another one.
+	Converted int
 }
 
 // ErrSides is returned if the user must say which filter is for the left speaker.
@@ -71,36 +72,64 @@ var ErrSides = errors.New("the names do not say which filter is for the left spe
 // ErrBoth is returned if the user must say that one filter is for both sides.
 var ErrBoth = errors.New("this is one filter, and the file does not say that it is for both sides")
 
-// Limits for files that can come from anywhere. The longest filter is 5.5 s at 48 kHz.
-const (
-	maxWavBytes = 64 << 20
-	maxTaps     = 1 << 18
-)
+// Limit for files that can come from anywhere. See maxSeconds for their length.
+const maxWavBytes = 64 << 20
 
 // Open reads and checks a correction. It changes nothing.
 func Open(src Source) (*Bundle, error) {
+	b, files, err := open(src)
+	if err != nil {
+		return nil, showable(err, append(files, src.Paths...))
+	}
+	if b.Name = clean(b.Name); b.Name == "" {
+		b.Name = "Correction"
+	}
+	return b, nil
+}
+
+// showable cleans the names of these files in an error. They can hold anything,
+// also commands for a terminal.
+func showable(err error, files []string) error {
+	s := err.Error()
+	for _, p := range files {
+		if name := filepath.Base(p); name != clean(name) {
+			s = strings.ReplaceAll(s, name, clean(name))
+		}
+	}
+	s = strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if s == err.Error() {
+		return err
+	}
+	return errors.New(s)
+}
+
+func open(src Source) (b *Bundle, files []string, err error) {
 	kind, files, name, err := choose(src.Paths, src.Rate)
 	if err != nil {
-		return nil, err
+		return nil, files, err
 	}
 	if kind == Cavern {
 		p, err := Load(files[0])
 		if err != nil {
-			return nil, err
+			return nil, files, err
 		}
-		return &Bundle{Profile: p}, nil
+		return &Bundle{Profile: p}, files, nil
 	}
-	b := &Bundle{}
 	if kind == Text {
 		b, err = openTextFile(files[0], files[1:], src.Rate)
 	} else {
 		b, err = openWavs(files, src)
 	}
 	if err != nil {
-		return nil, err
+		return nil, files, err
 	}
 	b.Kind, b.Name, b.File = kind, name, files[0]
-	return b, nil
+	return b, files, nil
 }
 
 func isType(path string, types ...string) bool {
@@ -345,8 +374,8 @@ func readFir(name string, b []byte) (channels [][]float64, rate int, err error) 
 	if w.rate < 8000 || w.rate > 768000 {
 		return nil, 0, fmt.Errorf("%s has a sample rate of %d Hz", name, w.rate)
 	}
-	if w.frames() > maxTaps {
-		return nil, 0, fmt.Errorf("%s has %d samples per channel, a filter has at most %d. This looks like a recording", name, w.frames(), maxTaps)
+	if w.frames() > maxSeconds*w.rate || w.frames() > maxMade {
+		return nil, 0, fmt.Errorf("%s lasts %.1f seconds, a filter lasts at most %d. This looks like a recording", name, float64(w.frames())/float64(w.rate), maxSeconds)
 	}
 	if w.channels > 8 {
 		return nil, 0, fmt.Errorf("%s has %d channels", name, w.channels)
@@ -382,7 +411,7 @@ func openTextFile(path string, wavs []string, rate int) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := openText(filepath.Dir(path), filepath.Base(path), raw, cmp.Or(rate, 48000))
+	b, err := openText(filepath.Dir(path), filepath.Base(path), raw, rate)
 	if err != nil {
 		return nil, err
 	}
@@ -431,10 +460,10 @@ func openWavs(files []string, src Source) (*Bundle, error) {
 		}
 		b.Originals = append(b.Originals, Original{name, data})
 		for ch := range channels {
-			side, answer := name, []string{name}
+			side, answer := name, []string{name, clean(name)}
 			if len(channels) == 2 {
 				side = fmt.Sprintf("%s, channel %d", name, ch+1)
-				answer = []string{side, fmt.Sprint(ch + 1)}
+				answer = []string{side, clean(side), fmt.Sprint(ch + 1)}
 			}
 			if err := checkLevel(side, channels[ch]); err != nil {
 				return nil, err
@@ -477,6 +506,7 @@ const MadeFile = "filters.yml"
 type side struct {
 	taps  []float64
 	delay int
+	room  int // added for the conversion of the other side
 }
 
 var sideLabels = [2]string{"FL", "FR"}
@@ -486,8 +516,8 @@ func made(rate int, sides [2]side) *Profile {
 	for i, s := range sides {
 		name := "channel_" + sideLabels[i]
 		chain := []Filter{{Name: name, Path: "filter " + sideLabels[i] + ".wav", Taps: s.taps}}
-		if s.delay > 0 {
-			chain = append(chain, Filter{Name: name + "_delay", Delay: float64(s.delay)})
+		if d := s.delay + s.room; d > 0 {
+			chain = append(chain, Filter{Name: name + "_delay", Delay: float64(d)})
 		}
 		p.Channels = append(p.Channels, chain)
 	}

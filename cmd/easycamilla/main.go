@@ -193,8 +193,11 @@ func run(args []string) (err error) {
 				mark = "*"
 			}
 			rate := fmt.Sprintf("%d Hz", v.Rate)
-			if v.AnyRate() {
+			if v.Kind == importer.Text {
 				rate = "every sample rate"
+			}
+			for _, r := range v.Converted() {
+				rate += fmt.Sprintf(", also converted to %d Hz", r)
 			}
 			fmt.Printf("%s %-24s %-28s version %d of %d, %s, imported %s\n", mark, e.ID, e.Name, e.Current, len(e.Versions), rate, v.Imported.Format("2006-01-02 15:04"))
 		}
@@ -426,8 +429,10 @@ func answered(src importer.Source) (importer.Source, error) {
 	if err != nil {
 		return src, err
 	}
-	if s := app.RateProblem(b); s != "" {
-		fmt.Println("NOTE:", s+".")
+	if _, note, err := app.ForThisComputer(b); err != nil {
+		fmt.Println("NOTE: these filters cannot be applied now:", err)
+	} else if note != "" {
+		fmt.Println(note + ".")
 	}
 	for i, l := range b.Ignored {
 		if i == 0 {
@@ -437,7 +442,7 @@ func answered(src importer.Source) (importer.Source, error) {
 	}
 	switch {
 	case b.Ask:
-		switch answer(fmt.Sprintf("Which filter is for the LEFT speaker?\n  1  %s\n  2  %s\nType 1 or 2: ", b.Sides[0], b.Sides[1])) {
+		switch answer(fmt.Sprintf("Which filter is for the LEFT speaker?\n  1  %s\n  2  %s\nType 1 or 2: ", importer.Clean(b.Sides[0]), importer.Clean(b.Sides[1]))) {
 		case "1":
 			src.Left = b.Sides[0]
 		case "2":
@@ -447,7 +452,7 @@ func answered(src importer.Source) (importer.Source, error) {
 		}
 		fmt.Println()
 	case b.AskBoth:
-		if !strings.EqualFold(answer("This is one filter: "+b.Sides[0]+". Use it for both sides? [y/N] "), "y") {
+		if !strings.EqualFold(answer("This is one filter: "+importer.Clean(b.Sides[0])+". Use it for both sides? [y/N] "), "y") {
 			return src, fmt.Errorf("nothing is imported: %w. In a script, use: easycamilla -both import ...", importer.ErrBoth)
 		}
 		src.Both = true
@@ -462,12 +467,23 @@ func mutedNote(sink string) {
 }
 
 func report(b *importer.Bundle) {
-	p, a := b.Profile, analysis.Analyse(b.Profile)
-	rate := fmt.Sprintf("%d Hz", p.Rate)
+	p, note, err := app.ForThisComputer(b)
+	if err != nil {
+		p = b.Profile
+		fmt.Println("These filters cannot be applied now:", err)
+	}
+	a := analysis.Analyse(p)
+	for i := range b.Sides {
+		b.Sides[i] = importer.Clean(b.Sides[i])
+	}
+	rate := fmt.Sprintf("%d Hz", b.Rate)
 	if b.AnyRate {
 		rate = "every sample rate"
 	}
-	fmt.Printf("%s: %d channels, %s\n", p.Name, len(p.Channels), rate)
+	fmt.Printf("%s: %d channels, %s\n", b.Name, len(p.Channels), rate)
+	if note != "" {
+		fmt.Println(" ", note)
+	}
 	for _, f := range b.Facts {
 		fmt.Println(" ", f)
 	}
@@ -492,9 +508,6 @@ func report(b *importer.Bundle) {
 	}
 	for _, l := range b.Ignored {
 		fmt.Println("  does nothing:", l)
-	}
-	if s := app.RateProblem(b); s != "" {
-		fmt.Println("  warning:", s)
 	}
 	for _, w := range p.Warnings {
 		fmt.Println("  warning:", w)

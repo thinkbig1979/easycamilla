@@ -31,13 +31,28 @@ type Version struct {
 	Sums     map[string]string `json:"sha256"` // every file of the version
 	Rate     int               `json:"rate"`
 	Channels int               `json:"channels"`
-	// Rates are the main files per sample rate, of a text file that works at
-	// every rate. Others are added when they are needed.
+	// Rates are the main files for other sample rates than Rate. They are added
+	// when they are needed. A text file has its first rate here too.
 	Rates map[int]string `json:"rates,omitempty"`
 }
 
-// AnyRate reports whether the version fits every sample rate.
-func (v Version) AnyRate() bool { return len(v.Rates) > 0 }
+// owns reports whether files of the version lie in this folder of it.
+func (v Version) owns(folder string) bool {
+	for rel := range v.Sums {
+		if first, _, _ := strings.Cut(rel, string(filepath.Separator)); first == folder {
+			return true
+		}
+	}
+	return false
+}
+
+// Converted lists the other rates that WAV filters were converted to.
+func (v Version) Converted() []int {
+	if v.Kind == importer.Text {
+		return nil // made for each rate
+	}
+	return slices.Sorted(maps.Keys(v.Rates))
+}
 
 type Entry struct {
 	ID       string    `json:"id"`
@@ -213,7 +228,7 @@ func contents(b *importer.Bundle) (files map[string][]byte, main string, err err
 		for _, o := range b.Originals {
 			files[filepath.Join(originals, filepath.FromSlash(o.Name))] = o.Data
 		}
-		return files, addMade(files, b), nil
+		return files, addMade(files, strconv.Itoa(b.Rate), b), nil
 	}
 	from := filepath.Dir(b.File)
 	paths := []string{b.File}
@@ -239,9 +254,8 @@ func contents(b *importer.Bundle) (files map[string][]byte, main string, err err
 	return files, filepath.Base(b.File), nil
 }
 
-// addMade adds the files for one sample rate, and returns the main one.
-func addMade(files map[string][]byte, b *importer.Bundle) string {
-	dir := strconv.Itoa(b.Rate)
+// addMade adds the files for one sample rate in a folder, and returns the main one.
+func addMade(files map[string][]byte, dir string, b *importer.Bundle) string {
 	for name, data := range b.Made() {
 		files[filepath.Join(dir, name)] = data
 	}
@@ -284,7 +298,7 @@ func (l *Library) add(e *Entry, b *importer.Bundle) error {
 		return err
 	}
 	v.Rate, v.Channels = q.Rate, len(q.Channels)
-	if b.AnyRate {
+	if b.Kind == importer.Text {
 		v.Rates = map[int]string{v.Rate: v.File}
 	}
 	next := *e
@@ -328,9 +342,9 @@ func (l *Library) Load(id string, version int) (*importer.Profile, Entry, error)
 	return l.LoadAt(id, version, 0)
 }
 
-// LoadAt is Load for a sample rate. A text file works at every rate: its
-// filters are made here if this rate is new. Another correction keeps its own
-// rate, so the caller must look at that.
+// LoadAt is Load for a sample rate. If this rate is new, the filters for it are
+// made here: a text file gives new ones, and WAV filters are converted. At the
+// rate of its import, a version is always as it was stored.
 func (l *Library) LoadAt(id string, version, rate int) (*importer.Profile, Entry, error) {
 	e, err := l.read(id)
 	if err != nil {
@@ -348,7 +362,7 @@ func (l *Library) LoadAt(id string, version, rate int) (*importer.Profile, Entry
 		return nil, e, err
 	}
 	main := v.File
-	if rate != 0 && v.AnyRate() {
+	if rate != 0 && rate != v.Rate {
 		if v.Rates[rate] == "" {
 			if e, v, err = l.makeRate(id, v, rate); err != nil {
 				return nil, e, err
@@ -392,20 +406,26 @@ func verify(dir string, v Version) error {
 // there afterwards, or nothing has changed.
 func (l *Library) makeRate(id string, old Version, rate int) (e Entry, v Version, err error) {
 	dir := l.versionDir(id, old.Number)
-	// A file for every rate has no other files, so the only original is the text.
-	text := ""
-	for rel := range old.Sums {
-		if strings.HasPrefix(rel, originals+string(filepath.Separator)) {
-			text = filepath.Join(dir, rel)
-		}
-	}
 	// This takes the time, so it is not under the lock.
-	b, err := importer.Open(importer.Source{Paths: []string{text}, Rate: rate})
+	b := &importer.Bundle{}
+	if old.Kind == importer.Text {
+		b, err = importer.Open(importer.Source{Paths: []string{filepath.Join(dir, originals, filepath.Base(old.Source))}, Rate: rate})
+	} else if b.Profile, err = importer.Load(filepath.Join(dir, old.File)); err == nil {
+		b.Profile, err = importer.Convert(b.Profile, rate)
+	}
 	if err != nil {
 		return e, v, fmt.Errorf("these filters cannot be made for %g kHz: %w", float64(rate)/1000, err)
 	}
+	// The files of a Cavern export lie next to this folder, and can have any name.
+	folder := strconv.Itoa(rate)
+	if old.Kind == importer.Cavern {
+		folder = "converted-" + folder
+	}
+	for name, n := folder, 2; old.owns(folder); n++ {
+		folder = fmt.Sprintf("%s-%d", name, n)
+	}
 	files := map[string][]byte{}
-	main := addMade(files, b)
+	main := addMade(files, folder, b)
 	err = l.locked(func() error {
 		if e, err = l.read(id); err != nil {
 			return err
@@ -420,6 +440,10 @@ func (l *Library) makeRate(id string, old Version, rate int) (e Entry, v Version
 		to := filepath.Join(dir, filepath.Dir(main))
 		// Without an entry in profile.json, these are the rest of a crash.
 		rest, _ := filepath.Glob(filepath.Join(dir, ".new-*"))
+		rest = slices.DeleteFunc(rest, func(path string) bool { return v.owns(filepath.Base(path)) })
+		if v.owns(folder) {
+			return fmt.Errorf("%s has changed meanwhile, try again", e.Name)
+		}
 		for _, path := range append(rest, to) {
 			if err := os.RemoveAll(path); err != nil {
 				return err
@@ -440,6 +464,9 @@ func (l *Library) makeRate(id string, old Version, rate int) (e Entry, v Version
 		}
 		if err := errors.Join(os.Chmod(temp, 0o755), os.Rename(temp, to)); err != nil {
 			return err
+		}
+		if v.Rates == nil {
+			v.Rates = map[int]string{}
 		}
 		v.Rates[rate] = main
 		e.Versions[i] = v

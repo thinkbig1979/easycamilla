@@ -106,7 +106,7 @@ func TestSidesFromTheNames(t *testing.T) {
 
 func TestOpenRefuses(t *testing.T) {
 	ok := wav(48000, 1)
-	long := make([]float32, maxTaps+1)
+	long := make([]float32, maxSeconds*48000+1)
 	long[0] = 1
 	for name, c := range map[string]struct {
 		files map[string][]byte
@@ -283,5 +283,30 @@ func TestFolderWithSeveralCorrections(t *testing.T) {
 	}
 	if _, err := Open(Source{Paths: []string{folder(t, many)}}); err == nil || !strings.Contains(err.Error(), "500 corrections") || len(err.Error()) > 1000 {
 		t.Error(err)
+	}
+}
+
+// A file name can hold anything, also commands for a terminal.
+func TestWildNamesAreShownClean(t *testing.T) {
+	one, two := "one\x1b[2J\nError: fake.wav", "two\x07.wav"
+	dir := folder(t, map[string][]byte{one: wav(48000, .5), two: wav(48000, .25)})
+	for _, left := range []string{two, Clean(two)} {
+		b, err := Open(Source{Paths: in(dir, one, two), Left: left})
+		if err != nil || b.Sides[0] != two || b.Channels[0][0].Taps[0] != .25 {
+			t.Errorf("%q as the answer: %+v, %v", left, b, err)
+		}
+	}
+	bad := folder(t, map[string][]byte{"x\x1b[2J": nil, "a\x1b.wav": []byte("hello"), "b\x1b L.wav": wav(48000, 1), "c\x1b.csv": nil, "d\x1b.exe": nil, "e\x1b\n.txt": []byte("Convolution: f\x1b.wav"), "g\x1b.wav": wav(44100, 1), "h\x1b.wav": pcm24(48000, 2, 1<<22, 1<<22)})
+	for _, names := range [][]string{{"a\x1b.wav"}, {"b\x1b L.wav"}, {"c\x1b.csv"}, {"d\x1b.exe"}, {"e\x1b\n.txt"}, {"b\x1b L.wav", "h\x1b.wav"}, {"g\x1b.wav", "g\x1b.wav"}, {"none\x1b.wav"}} {
+		if _, err := Open(Source{Paths: in(bad, names...)}); err == nil || strings.ContainsAny(err.Error(), "\x1b\n\x07") {
+			t.Errorf("%q: %q", names, err)
+		}
+	}
+	if _, err := Open(Source{Paths: in(dir, one, two), Left: "x\x1b"}); err == nil || strings.Contains(err.Error(), "\x1b") {
+		t.Errorf("%q", err)
+	}
+	b, err := Open(Source{Paths: in(bad, "h\x1b.wav")})
+	if err != nil || b.Name != "h" {
+		t.Errorf("%+v, %v", b, err)
 	}
 }

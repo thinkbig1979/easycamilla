@@ -57,3 +57,21 @@ func TestKWeighting(t *testing.T) { // values from ITU-R BS.1770
 	near(t, "1 kHz", db(kWeight(1000)), 0.698)
 	near(t, "100 Hz", db(kWeight(100)), -1.133)
 }
+
+// A converted filter starts later. The bypass path must wait as long, and the
+// level stays the same.
+func TestConvertedFilterAndBypassAreAligned(t *testing.T) {
+	p := profile(44100, []importer.Filter{impulse(0, .5)}, []importer.Filter{impulse(0, .25), {Delay: 30}})
+	q, err := importer.Convert(p, 48000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := Analyse(p), Analyse(q)
+	if want := importer.Room(44100, 48000); a.AlignSamples != 0 || b.AlignSamples != want || want < 48 {
+		t.Errorf("bypass waits %d samples, the filter %d", b.AlignSamples, want)
+	}
+	near(t, "trim", b.Trim, a.Trim)
+	if math.Abs(b.PeakGain[0]-a.PeakGain[0]) > .01 {
+		t.Errorf("peak %.3f dB, was %.3f", b.PeakGain[0], a.PeakGain[0])
+	}
+}

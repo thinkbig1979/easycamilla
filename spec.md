@@ -147,8 +147,8 @@ Corrections other than a Cavern export are stored twice: the files of the user, 
 | --- | --- |
 | All referenced files exist and are readable | Block |
 | WAV has samples, all finite, not all zero | Block |
-| WAV without `.yml`: at most 64 MB, 262,144 samples per channel, 8 to 768 kHz, and a sum of the samples between -100 and +100 dB | Block |
-| WAV sample rate equals the engine rate | The import says so, and applying is blocked |
+| WAV without `.yml`: at most 64 MB, 6 seconds, 8 to 768 kHz, and a sum of the samples between -100 and +100 dB | Block |
+| WAV sample rate equals the rate of the audio system | Convert, see 4.5, and say so |
 | Channel count and indexes fit the system | Block |
 | Labels agree with indexes (FL = 0, FR = 1) | Block |
 | Every output channel has a filter | Warn |
@@ -178,11 +178,23 @@ The notation is that of Equalizer APO, which other programs write too. Our reade
 
 **Curves.** All curves of a side become one minimum-phase FIR, so without extra delay. A curve has corners, which no FIR follows exactly. The app takes the shortest of four lengths, 0.7 to 5.5 s, that stays within 0.1 dB of the curve from 10 Hz to 20 kHz, as far as the curve is not more than 60 dB below its top. It accepts up to 1 dB with the longest one, and refuses a curve that is steeper. Equalizer APO uses 16,384 samples and fades them out, which smooths steep curves in the bass. Calculated with that length and fade, the curve of a real export is 1.4 dB off between 20 and 50 Hz. Ours is 0.08 dB off. So the bass can differ a little from that program.
 
-**Sample rate.** A text file without `Convolution` works at every rate. The import makes the FIRs for the rate of the audio system. If that is another one later, the library makes them when the filters are turned on, and stores them next to the first ones, or changes nothing if that fails. The background process answers other requests meanwhile, also at an automatic start, and a later "off" wins.
+**Sample rate.** A text file works at every rate. Its `Convolution` files are converted as in 4.5, the rest is calculated at the new rate. The import makes the FIRs for the rate of the audio system. If that is another one later, the library makes them when the filters are turned on, and stores them next to the first ones, or changes nothing if that fails. The background process answers other requests meanwhile, also at an automatic start, and a later "off" wins.
 
 **Accuracy**, against scipy at 44.1, 48, 96 and 192 kHz: -110 dB or better for each type of filter, relative to its highest gain. The filters of CamillaDSP itself differ by -110 dB or less. Curves: 0.1 dB, and the same phase as an independent calculation with 4 million points.
 
 **Limits:** 4 MB, 20,000 lines, 100 filters per side, 16 curves with 20,000 points, 8 convolution lines, 100 dB for one value, and 5 s of delay.
+
+### 4.5 Filters at another sample rate
+
+WAV filters, also those of a Cavern export and those in the library of an earlier version, are converted if the audio system runs at another rate. At their own rate, they play as they were stored, byte for byte. The user has nothing to do for it. The dialog, the terminal and the library tell it.
+
+- **Method:** a windowed sinc (Kaiser, 120 dB), worked out at the exact times of the new samples, with the gain scaled by the ratio of the rates. Always from the stored filters, never from an earlier conversion.
+- **Accuracy:** within 0.01 dB, and the same phase, from 10 Hz to 90% of half the lowest rate: 20 kHz for 44.1 kHz. Tested against scipy for seven pairs of rates; the largest error was 0.002 dB.
+- **Above that** the filter falls to silence at half the lowest rate. So a filter of 44.1 kHz on a system of 96 kHz lets nothing through above 22.05 kHz.
+- **Time:** the filter starts about 1.9 ms later, the same whole number of samples on both sides, so that nothing of its start is lost. The bypass path gets the same delay by the rule in 5.5. All filters of a side become one. A delay in samples keeps its time exactly: the fraction of a sample goes into the filter. In a text file, each delay is rounded to a sample at the new rate.
+- **Limits:** 6 seconds at the old rate, and 1,048,576 samples per side at the new one. Silence at the end does not count. A longer filter is refused.
+- **Level:** headroom, loudness matching and the figures in questions come from the converted filter, which can peak a little higher between the old samples.
+- **Library:** one more folder in the version, which never replaces a folder of the export.
 
 ## 5. Signal path and bypass
 
@@ -346,7 +358,6 @@ Earlier versions of this document promised these:
 - A global shortcut of our own.
 - The state "Switching" in the window, and "Unknown" if the engine does not answer. The terminal has "Unknown".
 - A warning if another CamillaDSP runs.
-- An offer to change the engine rate if the filters have another one.
 - An offer of 3 dB more attenuation when the sound clips.
 - Reading the devices from an existing CamillaDSP configuration.
 
@@ -358,7 +369,7 @@ Earlier versions of this document promised these:
 - With matching on, filtered and bypassed pink noise differ by at most 0.5 dB in loudness.
 - 100 switches during playback: no dropout, no click above -70 dBFS on the 5.2 test signal, and the screen always agrees with `GetFaders`.
 - Rapid presses never leave both paths open.
-- A missing WAV, a 44.1 kHz filter on a 48 kHz engine, and a corrupt WAV are each blocked with a clear message.
+- A missing WAV and a corrupt WAV are each blocked with a clear message. A 44.1 kHz filter on a 48 kHz system plays with the same gain per side.
 - Killing the engine during an apply ends in the previous profile or silence, never in an unreported state.
 - After a reboot the last profile is active, with filters on.
 - The files in the export folder are unchanged.
@@ -385,7 +396,7 @@ Still an assumption: filters keep working after the window closes.
 | People who tune | Two versions of their own correction |
 
 ### Step 1: import corrections from any software
-Built, see 4.1 and 4.4. Still to come: a test file from Room EQ Wizard itself, and the conversion of WAV filters to the rate of the audio system. Until then, the import says for which rate they are, and that a text file works at every rate.
+Built, see 4.1 and 4.4. Still to come: a test file from Room EQ Wizard itself.
 
 Serves the first three groups.
 

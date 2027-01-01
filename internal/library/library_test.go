@@ -274,7 +274,7 @@ func TestTextAtAnotherRate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := e.Versions[0]; e.Name != "eq" || v.Kind != importer.Text || v.Rate != 48000 || !v.AnyRate() {
+	if v := e.Versions[0]; e.Name != "eq" || v.Kind != importer.Text || v.Rate != 48000 || v.Converted() != nil {
 		t.Errorf("%+v", v)
 	}
 	if err := os.Remove(src.Paths[0]); err != nil { // not needed any more
@@ -310,16 +310,59 @@ func TestTextAtAnotherRate(t *testing.T) {
 	}
 }
 
-func TestOtherKindsKeepTheirRate(t *testing.T) {
+// Every kind is converted, also one that version 0.1.0 stored. At its own rate
+// nothing changes.
+func TestEveryKindIsConverted(t *testing.T) {
 	l := open(t)
 	for _, src := range []importer.Source{from(export(t, .5)), from(wavs(t, "x L.wav", "x R.wav"))} {
 		e, err := l.Import(src, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p, _, err := l.LoadAt(e.ID, 0, 44100); err != nil || p.Rate != 48000 || e.Versions[0].AnyRate() {
-			t.Error(p, err)
+		before, _ := os.ReadFile(filepath.Join(l.dir, e.ID, "profile.json"))
+		own, _, err := l.LoadAt(e.ID, 0, 48000)
+		if err != nil || own.Rate != 48000 {
+			t.Fatal(own, err)
 		}
+		if after, _ := os.ReadFile(filepath.Join(l.dir, e.ID, "profile.json")); !bytes.Equal(before, after) {
+			t.Errorf("its own rate changes the profile: %s", after)
+		}
+		for _, rate := range []int{96000, 44100, 96000} {
+			p, _, err := l.LoadAt(e.ID, 0, rate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := importer.Convert(own, rate)
+			if err != nil || p.Rate != rate || !slices.Equal(p.Channels[1][0].Taps, want.Channels[1][0].Taps) {
+				t.Errorf("%d: %d Hz, %v", rate, p.Rate, err)
+			}
+		}
+		if again, _, err := l.Load(e.ID, 0); err != nil || again.File != own.File || !slices.Equal(again.Channels[1][0].Taps, own.Channels[1][0].Taps) {
+			t.Error("the first one has changed", err)
+		}
+	}
+}
+
+// An export can have a folder with the name of one of ours.
+func TestConversionNeverTouchesTheExport(t *testing.T) {
+	l, src := open(t), export(t, .5)
+	wav, _ := os.ReadFile(filepath.Join(src, "a b.wav"))
+	for _, name := range []string{"converted-96000", "converted-96000-2", ".new-1"} {
+		put(t, filepath.Join(src, name, "a.wav"), wav)
+	}
+	put(t, filepath.Join(src, "r.yml"), []byte("filters:\n  a: {type: Conv, parameters: {type: Wav, filename: converted-96000/a.wav}}\n  b: {type: Conv, parameters: {type: Wav, filename: .new-1/a.wav}}\n  c: {type: Conv, parameters: {type: Wav, filename: converted-96000-2/a.wav}}\npipeline:\n  - {type: Filter, channels: [0, 1], names: [a, b, c]}\n"))
+	e, err := l.Import(from(src), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err := l.LoadAt(e.ID, 0, 96000); err != nil || p.Rate != 96000 {
+		t.Fatal(err)
+	}
+	if p, _, err := l.LoadAt(e.ID, 0, 48000); err != nil || p.Channels[0][0].Taps[0] != .5 {
+		t.Errorf("the export is damaged: %v", err)
+	}
+	if p, _, err := l.LoadAt(e.ID, 0, 96000); err != nil || p.Rate != 96000 {
+		t.Error("the second time", err)
 	}
 }
 

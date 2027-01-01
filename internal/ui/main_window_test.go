@@ -13,6 +13,7 @@ import (
 
 	"easycamilla/internal/daemon"
 	"easycamilla/internal/engine"
+	"easycamilla/internal/importer"
 	"easycamilla/internal/library"
 	"easycamilla/internal/session"
 	"easycamilla/internal/system"
@@ -75,6 +76,9 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 		"old-version": {change(func(s *State) {
 			s.Library[0].Current, s.Library[0].Versions = 2, []library.Version{{Number: 1, Rate: 48000, Channels: 2}, {Number: 2, Rate: 48000, Channels: 2}}
 		}), false, []string{"version 1 of 2"}, ""},
+		"converted": {change(func(s *State) {
+			s.Library[1].Versions[1] = library.Version{Number: 2, Kind: importer.WAV, Rate: 44100, Channels: 2, Rates: map[int]string{48000: "x"}}
+		}), false, []string{"44.1 kHz, also converted to 48 kHz"}, ""},
 		"stopped": {change(func(s *State) {
 			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Problem: "CamillaDSP stopped"}}
 		}), true, []string{"The filters have stopped"}, "Space"},

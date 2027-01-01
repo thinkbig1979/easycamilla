@@ -2,6 +2,7 @@ package importer
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -153,6 +154,9 @@ func decode(raw []byte) ([]string, error) {
 	}
 	return lines, nil
 }
+
+// Clean makes a name from a file fit to show in a window or a terminal.
+func Clean(s string) string { return clean(s) }
 
 // clean makes a line fit to show: no control characters, and not too long.
 func clean(s string) string {
@@ -527,7 +531,7 @@ func openText(dir, name string, raw []byte, rate int) (*Bundle, error) {
 		return nil, errors.New("there is no filter in this file")
 	}
 	b := &Bundle{Kind: Text, Originals: []Original{{name, raw}}, Ignored: p.ignored, AnyRate: true}
-	wavs := map[string][][]float64{}
+	wavs, own := map[string][][]float64{}, 0 // own is the rate of the WAV files
 	for _, c := range append(slices.Clone(p.sides[0].files), p.sides[1].files...) {
 		if wavs[c.name] != nil {
 			continue
@@ -540,13 +544,21 @@ func openText(dir, name string, raw []byte, rate int) (*Bundle, error) {
 		if err != nil {
 			return nil, lineError(c.line, "%w", err)
 		}
-		if !b.AnyRate && r != rate {
-			return nil, lineError(c.line, "%s is for %g kHz, another file for %g kHz", o.Name, float64(r)/1000, float64(rate)/1000)
+		if own != 0 && r != own {
+			return nil, lineError(c.line, "%s is for %g kHz, another file for %g kHz", o.Name, float64(r)/1000, float64(own)/1000)
 		}
-		wavs[c.name], rate, b.AnyRate = taps, r, false
+		wavs[c.name], own = taps, r
 		if !slices.ContainsFunc(b.Originals, func(x Original) bool { return x.Name == o.Name }) {
 			b.Originals = append(b.Originals, o)
 		}
+	}
+	if rate == 0 {
+		rate = cmp.Or(own, 48000)
+	}
+	if own == 0 {
+		own = rate
+	} else if own != rate {
+		b.Converted = own
 	}
 	var sides [2]side
 	for i := range sides {
@@ -554,7 +566,7 @@ func openText(dir, name string, raw []byte, rate int) (*Bundle, error) {
 			sides[1] = sides[0]
 			break
 		}
-		if sides[i], err = p.sides[i].side(rate, wavs); err != nil {
+		if sides[i], err = p.sides[i].side(rate, own, wavs); err != nil {
 			return nil, err
 		}
 		if err := checkLevel([]string{"the left side", "the right side"}[i], sides[i].taps); err != nil {
@@ -574,17 +586,30 @@ func (c chain) same(d chain) bool {
 		slices.EqualFunc(c.curves, d.curves, func(a, b curve) bool { return a.line == b.line })
 }
 
-// side makes the FIR and the delay for a sample rate.
-func (c chain) side(rate int, wavs map[string][][]float64) (s side, err error) {
+// side makes the FIR and the delay for a sample rate. own is that of the WAV
+// files, which are converted if it is another one.
+func (c chain) side(rate, own int, wavs map[string][][]float64) (s side, err error) {
 	if s.taps, err = fir(c.filters, rate); err != nil {
 		return s, err
 	}
-	for _, f := range c.files {
-		channels := wavs[f.name]
-		s.taps = convolve(s.taps, channels[f.channel%len(channels)])
-		if len(s.taps) > 2*longest(rate) {
-			return s, lineError(f.line, "all files together are too long")
+	if len(c.files) > 0 {
+		all := []float64{1}
+		for _, f := range c.files {
+			channels := wavs[f.name]
+			if all = convolve(all, channels[f.channel%len(channels)]); len(all) > 2*maxSeconds*own {
+				return s, lineError(f.line, "all files together are too long")
+			}
 		}
+		if own != rate {
+			if all, err = converted(all, own, rate, 0); err != nil {
+				return s, err
+			}
+		}
+		if s.taps = convolve(s.taps, all); len(s.taps) > 2*maxMade {
+			return s, lineError(c.files[0].line, "the files and the filters together are too long")
+		}
+	} else {
+		s.room = Room(own, rate) // as late as the other side
 	}
 	if len(c.curves) > 0 {
 		taps, err := curveFIR(c.curves, rate)
@@ -597,6 +622,8 @@ func (c chain) side(rate int, wavs map[string][][]float64) (s side, err error) {
 	for _, d := range c.delays {
 		if d.ms {
 			d.value *= float64(rate) / 1000
+		} else {
+			d.value *= float64(rate) / float64(own)
 		}
 		if s.delay += int(math.Floor(d.value + 0.5)); s.delay > maxDelay*rate {
 			return s, fmt.Errorf("the delay is longer than %d seconds", maxDelay)

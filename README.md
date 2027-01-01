@@ -18,7 +18,7 @@ EasyCamilla is an independent project. It is not part of Cavern or CamillaDSP.
 
 - It plays stereo only. Surround exports are refused, and so are outputs with more than two channels: choose a stereo profile for those in your sound settings.
 - It reads three things: the export that Cavern QuickEQ makes for CamillaDSP, text files with EQ filters, and WAV files with filters (FIR, also called impulse responses).
-- Filters in WAV files, also those of Cavern, must have the sample rate of your audio system, usually 48 kHz. Choose that rate before you export. A text file works at every rate.
+- Filters in WAV files, also those of Cavern, are made for one sample rate. If your audio system runs at another one, EasyCamilla converts them. If you can choose, export at the rate of your system, usually 48 kHz.
 - It takes a text file as a whole or not at all. If a line needs something it can't do exactly, such as mixing channels, plugins or formulas, it names the line and stops.
 - It doesn't measure rooms or edit filters. Cavern does the first, and [CamillaGUI](https://github.com/HEnquist/camillagui-backend) is the tool for the second.
 - While the filters run, other programs can't control or monitor the CamillaDSP that EasyCamilla started. Where your system doesn't allow that protection, the window and `easycamilla doctor` say so.

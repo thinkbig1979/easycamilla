@@ -417,3 +417,36 @@ func TestTheDaemonAnswersDuringAnAutomaticStart(t *testing.T) {
 		t.Errorf("turned off, and the start goes on: %+v", s)
 	}
 }
+
+// While a profile loads, the daemon is not idle. If it ends meanwhile, for a
+// logout, the filters do not come on after that.
+func TestTheDaemonEndsDuringAnApply(t *testing.T) {
+	d, release := slowProfile(t)
+	if d.busy() {
+		t.Error("control: busy with nothing")
+	}
+	apply := request(t, d, Request{Op: "apply", Profile: Ref{ID: "eq"}})
+	for range 200 {
+		d.mu.Lock()
+		busy := d.busy()
+		if d.mu.Unlock(); busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	d.mu.Lock()
+	if !d.busy() {
+		t.Error("idle during an apply")
+	}
+	d.ending = true
+	d.mu.Unlock()
+	release()
+	if r := <-apply; !strings.Contains(r.Error, "is ending") {
+		t.Errorf("the apply goes on: %q", r.Error)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.busy() {
+		t.Error("busy for ever")
+	}
+}

@@ -165,14 +165,22 @@ func (c *Client) Check(src importer.Source) (Preview, error) {
 	if err != nil {
 		return Preview{}, err
 	}
-	a := analysis.Analyse(p.Profile)
+	plays, note, err := c.ForThisComputer(p)
+	problem := ""
+	if err != nil { // such as surround. It can be imported, and not applied.
+		plays, problem = p.Profile, importer.Clean(err.Error())
+	}
+	a := analysis.Analyse(plays)
 	v := Preview{Name: p.Name, Kind: p.Kind, Warnings: p.Warnings, Sides: p.Sides, Ask: p.Ask, AskBoth: p.AskBoth, Facts: p.Facts, Ignored: p.Ignored}
 	if p.Kind == importer.Cavern {
 		v.Facts = sides(p.Profile)
 	}
-	if p.AnyRate {
+	switch {
+	case note != "":
+		v.Facts = append(v.Facts, note)
+	case p.AnyRate:
 		v.Facts = append(v.Facts, "Works at every sample rate")
-	} else {
+	default:
 		v.Facts = append(v.Facts, fmt.Sprintf("FIR filters for %g kHz, all files are complete", float64(p.Rate)/1000))
 	}
 	if a.Trim < -1 {
@@ -184,28 +192,27 @@ func (c *Client) Check(src importer.Source) (Preview, error) {
 	if len(p.Channels) != 2 {
 		v.Warnings = append(v.Warnings, "Only stereo can be used for now")
 	}
-	if s := c.RateProblem(p); s != "" {
-		v.Warnings = append(v.Warnings, s)
+	if problem != "" && len(p.Channels) == 2 {
+		v.Warnings = append(v.Warnings, problem)
 	}
 	return v, nil
 }
 
-// RateProblem tells that a correction cannot be applied now, because it is for
-// another sample rate than that of the audio system. Empty: no problem.
-func (c *Client) RateProblem(b *importer.Bundle) string {
-	rate, err := system.GraphRate()
-	if err != nil || rate == b.Rate || b.AnyRate {
-		return ""
+// ForThisComputer gives a correction at the sample rate of the audio system, as
+// it will play, and tells if WAV filters are converted for that.
+func (c *Client) ForThisComputer(b *importer.Bundle) (p *importer.Profile, note string, err error) {
+	p = b.Profile
+	from := b.Converted // by the import of a text file
+	if rate, unknown := system.GraphRate(); unknown == nil && b.Kind != importer.Text && rate != p.Rate {
+		from = p.Rate
+		if p, err = importer.Convert(p, rate); err != nil {
+			return nil, "", err
+		}
 	}
-	own, want := float64(b.Rate)/1000, float64(rate)/1000
-	s := fmt.Sprintf("These filters are for %g kHz, and your audio system runs at %g kHz, so they cannot be applied. ", own, want)
-	switch b.Kind {
-	case importer.Cavern:
-		return s + fmt.Sprintf("Export them from Cavern at %g kHz", want)
-	case importer.Text:
-		return s + fmt.Sprintf("The WAV files that the text file uses must be for %g kHz", want)
+	if from != 0 {
+		note = fmt.Sprintf("WAV filters converted from %g to %g kHz, the rate of your system", float64(from)/1000, float64(p.Rate)/1000)
 	}
-	return s + fmt.Sprintf("Export them at %g kHz. Or look for the same correction as a text file with EQ filters: that works at every rate", want)
+	return p, note, nil
 }
 
 // sides tells which files each speaker gets.

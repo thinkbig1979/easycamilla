@@ -1044,16 +1044,32 @@ def wav_filters_without_a_yml():
     check("clear names: no question", code == 0 and "1 or 2" not in out, out)
     plays("hall", -16, -26)
     check("the files of the user are as they were", before == [open(f, "rb").read() for f in (left, "/tmp/w/hall R.wav")])
-    other = "/tmp/w/[x]  a%2Fb.irs"
-    b = open(left, "rb").read()
-    open(other, "wb").write(b.replace(struct.pack("<I", 48000), struct.pack("<I", 44100), 1))
-    code, out = app("-both", "import", other, "android")
-    says("a filter for another rate: the import says so", out, "for 44.1 kHz", "runs at 48 kHz", "every rate", "Imported")
-    code, out = app("-y", "apply", "android")
-    check("and it is not applied", code == 1 and "44100 Hz" in out, out)
-    plays_on = sides("speaker")
-    check("the sound has not changed", abs(plays_on[0] + 16) < 0.3, plays_on)
     check("the library has nothing else", "none" not in app("list")[1], app("list")[1])
+
+
+def filters_at_another_rate():
+    """Filters of 44.1 kHz on a system of 48 kHz: -10 dB left and -20 dB right, as they were made."""
+    audio.start()
+    sink("speaker", 100, audible=True)
+    prepare("speaker")
+    tone()
+    export("/tmp/a", 10 ** -0.5)
+    export("/tmp/b", 0.1)
+    os.rename("/tmp/b/x FR.wav", "/tmp/a/x FR.wav")
+    for side in ("FL", "FR"):
+        f = f"/tmp/a/x {side}.wav"
+        b = open(f, "rb").read().replace(struct.pack("<I", 48000), struct.pack("<I", 44100), 1)
+        open(f, "wb").write(b)
+        os.makedirs("/tmp/wild", exist_ok=True)
+        open(f"/tmp/wild/[x]  a%2F\x1b[31m {side}.irs", "wb").write(b)
+    for name, files in (("cavern", ["/tmp/a"]), ("wavs", sorted(glob.glob("/tmp/wild/*")))):
+        code, out = app("import", *files, name)
+        says(f"{name}: the import tells it", out, "converted from 44.1 to 48 kHz", "Imported")
+        check(f"{name}: nothing for the terminal to obey", "\x1b" not in out, repr(out))
+        on("-y", "apply", name)
+        got = sides("speaker")
+        check(f"{name}: -16 dB left and -26 dB right", abs(got[0] + 16) < 0.3 and abs(got[1] + 26) < 0.3, f"{got[0]:.1f} and {got[1]:.1f} dBFS")
+        says(f"{name}: the list tells it", app("list")[1], "44100 Hz, also converted to 48000 Hz")
 
 
 def text_file():
@@ -1106,7 +1122,7 @@ def text_file():
 
 
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

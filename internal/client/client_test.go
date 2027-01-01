@@ -3,7 +3,7 @@ package client
 import (
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 
 	"easycamilla/internal/fakeaudio"
@@ -12,8 +12,8 @@ import (
 
 func TestMain(m *testing.M) { fakeaudio.Main(m) }
 
-// A filter for another sample rate cannot be applied. The import says so first.
-func TestAnotherRateIsToldAtTheImport(t *testing.T) {
+// The import tells that WAV filters are converted. It is no reason not to apply.
+func TestTheImportTellsOfAConversion(t *testing.T) {
 	a := fakeaudio.New(t)
 	a.Change(func(s *fakeaudio.State) { s.Rate = 48000 })
 	dir := t.TempDir()
@@ -25,27 +25,15 @@ func TestAnotherRateIsToldAtTheImport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for name, want := range map[string][]string{
-		"a.wav":    {"for 44.1 kHz", "runs at 48 kHz", "cannot be applied", "text file with EQ filters", "every rate"},
-		"conv.txt": {"for 44.1 kHz", "runs at 48 kHz", "cannot be applied"},
-		"eq.txt":   nil,
-	} {
+	note := "WAV filters converted from 44.1 to 48 kHz, the rate of your system"
+	for name, want := range map[string]string{"a.wav": note, "conv.txt": note, "eq.txt": "Works at every sample rate"} {
 		v, err := c.Check(importer.Source{Paths: []string{filepath.Join(dir, name)}, Both: name == "a.wav"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if all := strings.Join(v.Warnings, "|"); len(v.Warnings) != min(1, len(want)) {
-			t.Errorf("%s: %q", name, v.Warnings)
-		} else {
-			for _, w := range want {
-				if !strings.Contains(all, w) {
-					t.Errorf("%s: %q does not say %q", name, all, w)
-				}
-			}
+		if err != nil || len(v.Warnings) != 0 || !slices.Contains(v.Facts, want) {
+			t.Errorf("%s: %q, %q, %v", name, v.Facts, v.Warnings, err)
 		}
 	}
 	a.Change(func(s *fakeaudio.State) { s.Rate = 44100 })
-	if v, err := c.Check(importer.Source{Paths: []string{filepath.Join(dir, "a.wav")}, Both: true}); err != nil || len(v.Warnings) != 0 {
-		t.Errorf("the right rate: %q, %v", v.Warnings, err)
+	if v, err := c.Check(importer.Source{Paths: []string{filepath.Join(dir, "a.wav")}, Both: true}); err != nil || slices.Contains(v.Facts, note) || !slices.Contains(v.Facts, "FIR filters for 44.1 kHz, all files are complete") {
+		t.Errorf("the right rate: %q, %v", v.Facts, err)
 	}
 }

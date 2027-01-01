@@ -198,7 +198,12 @@ type daemon struct {
 	guard    *system.Guard // while the filters are gone by a restart of PipeWire
 	leaving  bool          // the program is being removed
 	wishes   int           // counts the requests that turn the filters on or off
+	loading  int           // requests that load a profile now
+	ending   bool          // the process is about to end
 }
+
+// busy reports whether the process must stay.
+func (d *daemon) busy() bool { return d.sess != nil || !d.starting.IsZero() || d.loading > 0 }
 
 // settled ends the attempts to start: it worked, or nobody wants it any more.
 func (d *daemon) settled() {
@@ -379,6 +384,7 @@ func Run(ctx context.Context, dirs Dirs) error {
 		case <-ctx.Done():
 			d.mu.Lock()
 			defer d.mu.Unlock()
+			d.ending = true
 			if d.sess != nil {
 				// Logout or shutdown. Muted, and unmuted again at the next start.
 				_, err := d.sess.Stop(false)
@@ -400,7 +406,10 @@ func Run(ctx context.Context, dirs Dirs) error {
 			if d.sess == nil {
 				system.CheckMuted()
 			}
-			running := d.sess != nil || !d.starting.IsZero()
+			running := d.busy()
+			if !running && time.Since(idle) > idleTime {
+				d.ending = true // under the lock, so no request can start now
+			}
 			d.mu.Unlock()
 			if running {
 				idle = time.Now()
@@ -619,11 +628,19 @@ func (d *daemon) rate() int {
 // applyAside is apply for a request. Others are answered while it loads. The
 // latest wish counts: an "off" that came later must not be undone.
 func (d *daemon) applyAside(ref Ref, confirmed *Louder) (Response, error) {
+	if d.ending {
+		return Response{}, errors.New("the background process is ending. Try again")
+	}
 	wish, rate := d.wishes, d.rate()
+	d.loading++
 	d.mu.Unlock()
 	next, err := load(d.lib, ref, rate)
 	d.mu.Lock()
+	d.loading--
 	d.collect()
+	if d.ending {
+		return Response{}, errors.New("this was not applied, because the background process is ending. Try again")
+	}
 	if err != nil {
 		return Response{}, err
 	}

@@ -337,7 +337,7 @@ func TestTextFile(t *testing.T) {
 
 // Clear names: the dialog shows which file goes where, and can swap them.
 func TestSwapTheSides(t *testing.T) {
-	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"x L.wav", "x R.wav"}}}
+	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"x L.wav", "x R.wav"}, Facts: []string{"WAV filters converted from 44.1 to 48 kHz, the rate of your system"}}}
 	tt := start(t, f)
 	tt.DropFiles("Library", "/x/x L.wav", "/x/x R.wav")
 	tt.Advance(time.Second)

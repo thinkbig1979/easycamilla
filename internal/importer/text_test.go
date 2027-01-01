@@ -229,7 +229,7 @@ func TestConvolution(t *testing.T) {
 	files := map[string][]byte{"s.wav": stereo, "sub/m.wav": mono}
 	use := func(s string) (*Bundle, error) {
 		files["eq.txt"] = []byte(s)
-		return Open(Source{Paths: in(folder(t, files), "eq.txt"), Rate: 48000})
+		return Open(Source{Paths: in(folder(t, files), "eq.txt"), Rate: 44100})
 	}
 	for s, want := range map[string][2][]float64{
 		"Convolution: s.wav":                         {{.5, 0}, {.25, .125}},
@@ -243,8 +243,8 @@ func TestConvolution(t *testing.T) {
 			t.Errorf("%s: %v", s, err)
 			continue
 		}
-		if b.Rate != 44100 || b.AnyRate {
-			t.Errorf("%s: %d Hz, any rate: %v", s, b.Rate, b.AnyRate)
+		if b.Rate != 44100 || b.Converted != 0 {
+			t.Errorf("%s: %d Hz, converted from %d", s, b.Rate, b.Converted)
 		}
 		for ch := range 2 {
 			if got := b.Channels[ch][0].Taps; len(got) != len(want[ch]) || distance(got, want[ch]) > 1e-12 {

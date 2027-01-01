@@ -23,6 +23,7 @@ import (
 
 	"easycamilla/internal/daemon"
 	"easycamilla/internal/engine"
+	"easycamilla/internal/importer"
 	"easycamilla/internal/library"
 	"easycamilla/internal/session"
 	"easycamilla/internal/system"
@@ -434,8 +435,11 @@ func (m Main) row(ctx gowaku.BuildContext, th *theme.Theme, e library.Entry) gow
 	for _, v := range e.Versions {
 		if v.Number == e.Current {
 			kind := fmt.Sprintf("FIR, %d channels, %g kHz", v.Channels, float64(v.Rate)/1000)
-			if v.AnyRate() {
+			if v.Kind == importer.Text {
 				kind = "EQ filters, every sample rate"
+			}
+			for _, r := range v.Converted() {
+				kind += fmt.Sprintf(", also converted to %g kHz", float64(r)/1000)
 			}
 			detail = kind + ", imported " + when(v.Imported, m.State.Now)
 			if len(e.Versions) > 1 {

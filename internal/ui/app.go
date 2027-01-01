@@ -333,7 +333,7 @@ func (d *importDialogState) Build(ctx gowaku.BuildContext) gowaku.Widget {
 	ready := true
 	if v.AskBoth {
 		ready, src.Both = d.both, d.both
-		rows = append(rows, label("This is one filter: "+v.Sides[0]+". Is it for both sides?", th.Text.Headline, th.Color.Ink),
+		rows = append(rows, label("This is one filter: "+importer.Clean(v.Sides[0])+". Is it for both sides?", th.Text.Headline, th.Color.Ink),
 			control.Checkbox{Label: "Use it for both sides", Value: d.both, OnChange: func(on bool) { d.SetState(func() { d.both = on }) }})
 	}
 	if len(v.Sides) == 2 {
@@ -341,13 +341,13 @@ func (d *importDialogState) Build(ctx gowaku.BuildContext) gowaku.Widget {
 		choose := func(s string) { d.SetState(func() { d.left = s }) }
 		if v.Ask {
 			rows = append(rows, label("Which filter is for the left speaker?", th.Text.Headline, th.Color.Ink),
-				control.RadioGroup[string]{Label: "Left speaker", Value: d.left, OnChange: choose, Options: []control.RadioOption[string]{{Value: v.Sides[0], Label: v.Sides[0]}, {Value: v.Sides[1], Label: v.Sides[1]}}})
+				control.RadioGroup[string]{Label: "Left speaker", Value: d.left, OnChange: choose, Options: []control.RadioOption[string]{{Value: v.Sides[0], Label: importer.Clean(v.Sides[0])}, {Value: v.Sides[1], Label: importer.Clean(v.Sides[1])}}})
 		}
 		if right := v.Sides[0]; ready {
 			if right == d.left {
 				right = v.Sides[1]
 			}
-			rows = append(rows, line("Left: "+d.left), line("Right: "+right))
+			rows = append(rows, line("Left: "+importer.Clean(d.left)), line("Right: "+importer.Clean(right)))
 			if !v.Ask {
 				rows = append(rows, basic.Row{Children: []gowaku.Widget{button("Swap left and right", control.ButtonNormal, func() { choose(right) })}})
 			}
