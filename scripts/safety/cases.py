@@ -1047,8 +1047,54 @@ def wav_filters_without_a_yml():
     check("the library has nothing else", "none" not in app("list")[1], app("list")[1])
 
 
+def text_file():
+    """EQ filters from a text file: the recorded sound has the calculated gain, also at another sample rate."""
+    audio.start()
+    sink("speaker", 100, audible=True)
+    prepare("speaker")
+    tone()  # 1 kHz, -6 dBFS
+
+    def write(name, text):
+        open(f"/tmp/{name}.txt", "w").write(text)
+        return f"/tmp/{name}.txt"
+
+    def plays(what, left, right):
+        got = sides("speaker")
+        check(f"{what}: {left} dB left and {right} dB right", abs(got[0] - left) < 0.3 and abs(got[1] - right) < 0.3, f"{got[0]:.1f} and {got[1]:.1f} dBFS")
+
+    desk = write("desk", "Dated: today\nPreamp: -3 dB\nChannel: L\nFilter 1: ON PK Fc 1000 Hz Gain -12 dB Q 1\nChannel: R\nFilter 2: ON PK Fc 1000 Hz Gain -6 dB Q 1\n")
+    code, out = app("import", desk)
+    check("imported, without a question", code == 0, out)
+    says("the line without a filter is named", out, "Line 1: Dated: today")
+    on("-y", "apply", "desk")
+    plays("48 kHz", -21, -15)
+    app("-y", "off")
+    sh("pw-metadata", "-n", "settings", "0", "clock.force-rate", "96000")
+    time.sleep(0.5)
+    on("start")
+    made = sorted(f.split("/")[-2] for f in glob.glob(HOME + "/.local/share/easycamilla/profiles/desk/v1/*/filters.yml"))
+    check("the filters were made for 96 kHz too", made == ["48000", "96000"], made)
+    plays("96 kHz", -21, -15)
+    app("-y", "off")
+    sh("pw-metadata", "-n", "settings", "0", "clock.force-rate", "0")
+    time.sleep(0.5)
+    # Never louder than the original sound, whatever the file asks.
+    app("import", write("loud", "Preamp: 30 dB\n"))
+    on("-y", "apply", "loud")
+    plays("a preamp of +30 dB", -6, -6)
+    app("import", write("boost", "Filter: ON PK Fc 1000 Hz Gain 30 dB Q 1\n"))
+    on("-y", "apply", "boost")
+    plays("a boost of 30 dB", -6, -6)
+    app("toggle")
+    bypassed = max(sides("speaker"))
+    check("bypass is not louder than the original", bypassed < -5.7, f"{bypassed:.1f} dBFS")
+    code, out = app("import", write("bad", "Preamp: -3 dB\nCopy: L=R\n"))
+    says("what we cannot do is refused, with the line", out, "line 2", "Copy")
+    check("and not imported", code == 1 and "bad" not in app("list")[1])
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

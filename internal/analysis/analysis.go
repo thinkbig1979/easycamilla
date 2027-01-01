@@ -3,9 +3,9 @@ package analysis
 
 import (
 	"math"
-	"math/bits"
 	"math/cmplx"
 
+	"easycamilla/internal/fft"
 	"easycamilla/internal/importer"
 )
 
@@ -52,7 +52,7 @@ func Analyse(p *importer.Profile) Result {
 				}
 			}
 			lag += top
-			fft(x)
+			fft.Transform(x)
 			for i := range power {
 				a := cmplx.Abs(x[i])
 				power[i] *= a * a
@@ -92,28 +92,4 @@ func kWeight(f float64) float64 {
 	a := cmplx.Abs(h(1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585) *
 		h(1, -2, 1, -1.99004745483398, 0.99007225036621))
 	return a * a
-}
-
-// fft is an in-place radix-2 transform; len(x) must be a power of two.
-func fft(x []complex128) {
-	n := len(x)
-	shift := 64 - bits.TrailingZeros(uint(n))
-	for i := range x {
-		if j := int(bits.Reverse64(uint64(i)) >> shift); i < j {
-			x[i], x[j] = x[j], x[i]
-		}
-	}
-	tw := make([]complex128, n/2)
-	for i := range tw {
-		tw[i] = cmplx.Exp(complex(0, -2*math.Pi*float64(i)/float64(n)))
-	}
-	for half := 1; half < n; half *= 2 {
-		step := n / (2 * half)
-		for s := 0; s < n; s += 2 * half {
-			for k := range half {
-				a, b := x[s+k], x[s+k+half]*tw[k*step]
-				x[s+k], x[s+k+half] = a+b, a-b
-			}
-		}
-	}
 }

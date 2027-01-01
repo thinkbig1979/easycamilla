@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,7 +31,13 @@ type Version struct {
 	Sums     map[string]string `json:"sha256"` // every file of the version
 	Rate     int               `json:"rate"`
 	Channels int               `json:"channels"`
+	// Rates are the main files per sample rate, of a text file that works at
+	// every rate. Others are added when they are needed.
+	Rates map[int]string `json:"rates,omitempty"`
 }
+
+// AnyRate reports whether the version fits every sample rate.
+func (v Version) AnyRate() bool { return len(v.Rates) > 0 }
 
 type Entry struct {
 	ID       string    `json:"id"`
@@ -193,6 +200,10 @@ func (l *Library) Reimport(id string, src importer.Source) (e Entry, err error) 
 	return e, err
 }
 
+// originals is the folder for the files of the user, in a version that has
+// files of ours too.
+const originals = "original"
+
 // contents are the files of a version, by their name in its folder, and the
 // main one. Of a Cavern export, those are the files of the user. For another
 // correction we make the .yml and the filters, next to the originals.
@@ -200,7 +211,7 @@ func contents(b *importer.Bundle) (files map[string][]byte, main string, err err
 	files = map[string][]byte{}
 	if b.Kind != importer.Cavern {
 		for _, o := range b.Originals {
-			files[filepath.Join("original", filepath.FromSlash(o.Name))] = o.Data
+			files[filepath.Join(originals, filepath.FromSlash(o.Name))] = o.Data
 		}
 		return files, addMade(files, b), nil
 	}
@@ -273,6 +284,9 @@ func (l *Library) add(e *Entry, b *importer.Bundle) error {
 		return err
 	}
 	v.Rate, v.Channels = q.Rate, len(q.Channels)
+	if b.AnyRate {
+		v.Rates = map[int]string{v.Rate: v.File}
+	}
 	next := *e
 	next.Versions = append(slices.Clone(e.Versions), v)
 	next.Current = n
@@ -308,8 +322,16 @@ func (l *Library) usedIDs() (ids []string, err error) {
 	return ids, json.Unmarshal(b, &ids)
 }
 
-// Load verifies the checksums of a version and reads it. Version 0 is the current one.
+// Load verifies the checksums of a version and reads it, at the sample rate of
+// its import. Version 0 is the current one.
 func (l *Library) Load(id string, version int) (*importer.Profile, Entry, error) {
+	return l.LoadAt(id, version, 0)
+}
+
+// LoadAt is Load for a sample rate. A text file works at every rate: its
+// filters are made here if this rate is new. Another correction keeps its own
+// rate, so the caller must look at that.
+func (l *Library) LoadAt(id string, version, rate int) (*importer.Profile, Entry, error) {
 	e, err := l.read(id)
 	if err != nil {
 		return nil, e, err
@@ -321,17 +343,23 @@ func (l *Library) Load(id string, version int) (*importer.Profile, Entry, error)
 	if err != nil {
 		return nil, e, err
 	}
-	dir := filepath.Join(l.dir, id, fmt.Sprintf("v%d", version))
-	for rel, want := range v.Sums {
-		b, err := os.ReadFile(filepath.Join(dir, rel))
-		if err != nil {
-			return nil, e, err
-		}
-		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != want {
-			return nil, e, fmt.Errorf("%s has changed since it was imported, import it again", filepath.Join(dir, rel))
-		}
+	dir := l.versionDir(id, version)
+	if err := verify(dir, v); err != nil {
+		return nil, e, err
 	}
-	p, err := importer.Load(filepath.Join(dir, v.File))
+	main := v.File
+	if rate != 0 && v.AnyRate() {
+		if v.Rates[rate] == "" {
+			if e, v, err = l.makeRate(id, v, rate); err != nil {
+				return nil, e, err
+			}
+			if err := verify(dir, v); err != nil {
+				return nil, e, err
+			}
+		}
+		main = v.Rates[rate]
+	}
+	p, err := importer.Load(filepath.Join(dir, main))
 	if err != nil {
 		return nil, e, err
 	}
@@ -340,6 +368,87 @@ func (l *Library) Load(id string, version int) (*importer.Profile, Entry, error)
 	}
 	p.Name = e.Name
 	return p, e, nil
+}
+
+func (l *Library) versionDir(id string, version int) string {
+	return filepath.Join(l.dir, id, fmt.Sprintf("v%d", version))
+}
+
+// verify compares the files of a version with their checksums.
+func verify(dir string, v Version) error {
+	for rel, want := range v.Sums {
+		b, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil {
+			return err
+		}
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != want {
+			return fmt.Errorf("%s has changed since it was imported, import it again", filepath.Join(dir, rel))
+		}
+	}
+	return nil
+}
+
+// makeRate adds the filters for a sample rate to a version. Either all of it is
+// there afterwards, or nothing has changed.
+func (l *Library) makeRate(id string, old Version, rate int) (e Entry, v Version, err error) {
+	dir := l.versionDir(id, old.Number)
+	// A file for every rate has no other files, so the only original is the text.
+	text := ""
+	for rel := range old.Sums {
+		if strings.HasPrefix(rel, originals+string(filepath.Separator)) {
+			text = filepath.Join(dir, rel)
+		}
+	}
+	// This takes the time, so it is not under the lock.
+	b, err := importer.Open(importer.Source{Paths: []string{text}, Rate: rate})
+	if err != nil {
+		return e, v, fmt.Errorf("these filters cannot be made for %g kHz: %w", float64(rate)/1000, err)
+	}
+	files := map[string][]byte{}
+	main := addMade(files, b)
+	err = l.locked(func() error {
+		if e, err = l.read(id); err != nil {
+			return err
+		}
+		i := slices.IndexFunc(e.Versions, func(x Version) bool { return x.Number == old.Number })
+		if i < 0 {
+			return fmt.Errorf("%s has no version %d any more", e.Name, old.Number)
+		}
+		if v = e.Versions[i]; v.Rates[rate] != "" {
+			return nil // another process was first
+		}
+		to := filepath.Join(dir, filepath.Dir(main))
+		// Without an entry in profile.json, these are the rest of a crash.
+		rest, _ := filepath.Glob(filepath.Join(dir, ".new-*"))
+		for _, path := range append(rest, to) {
+			if err := os.RemoveAll(path); err != nil {
+				return err
+			}
+		}
+		temp, err := os.MkdirTemp(dir, ".new-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(temp) // no effect after the rename
+		v.Sums, v.Rates = maps.Clone(v.Sums), maps.Clone(v.Rates)
+		for rel, data := range files {
+			if err := atomicfile.Write(filepath.Join(temp, filepath.Base(rel)), data); err != nil {
+				return err
+			}
+			sum := sha256.Sum256(data)
+			v.Sums[rel] = hex.EncodeToString(sum[:])
+		}
+		if err := errors.Join(os.Chmod(temp, 0o755), os.Rename(temp, to)); err != nil {
+			return err
+		}
+		v.Rates[rate] = main
+		e.Versions[i] = v
+		if err := l.write(e); err != nil {
+			return errors.Join(err, os.RemoveAll(to))
+		}
+		return nil
+	})
+	return e, v, err
 }
 
 // Use makes another version current.

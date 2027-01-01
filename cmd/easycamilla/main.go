@@ -66,6 +66,7 @@ Settings
 -y before the command answers yes to questions about louder sound.
 <files> is one of these, or a folder that holds just that:
   the .yml file of a Cavern export
+  a text file with EQ filters
   a stereo WAV file with filters, or one WAV file for left and one for right
 
 If the names do not say which filter is for the left speaker, you are asked.
@@ -145,7 +146,7 @@ func run(args []string) (err error) {
 		if len(rest) > 0 {
 			return fmt.Errorf("check one correction at a time, %s is too much", rest[0])
 		}
-		b, err := importer.Open(src)
+		b, err := app.Open(src)
 		if err != nil {
 			return err
 		}
@@ -190,7 +191,11 @@ func run(args []string) (err error) {
 			if e.ID == active.ID {
 				mark = "*"
 			}
-			fmt.Printf("%s %-24s %-28s version %d of %d, %d Hz, imported %s\n", mark, e.ID, e.Name, e.Current, len(e.Versions), v.Rate, v.Imported.Format("2006-01-02 15:04"))
+			rate := fmt.Sprintf("%d Hz", v.Rate)
+			if v.AnyRate() {
+				rate = "every sample rate"
+			}
+			fmt.Printf("%s %-24s %-28s version %d of %d, %s, imported %s\n", mark, e.ID, e.Name, e.Current, len(e.Versions), rate, v.Imported.Format("2006-01-02 15:04"))
 		}
 		if len(list) == 0 && err == nil {
 			fmt.Println("The library is empty. Add a correction: easycamilla import <files>")
@@ -413,9 +418,15 @@ func source(args []string) (src importer.Source, rest []string) {
 
 // answered asks what the files do not say. -y is no answer to this.
 func answered(src importer.Source) (importer.Source, error) {
-	b, err := importer.Open(src)
+	b, err := app.Open(src)
 	if err != nil {
 		return src, err
+	}
+	for i, l := range b.Ignored {
+		if i == 0 {
+			fmt.Println("These lines do nothing, as in other programs:")
+		}
+		fmt.Println("  " + l)
 	}
 	switch {
 	case b.Ask:
@@ -445,7 +456,14 @@ func mutedNote(sink string) {
 
 func report(b *importer.Bundle) {
 	p, a := b.Profile, analysis.Analyse(b.Profile)
-	fmt.Printf("%s: %d channels, %d Hz\n", p.Name, len(p.Channels), p.Rate)
+	rate := fmt.Sprintf("%d Hz", p.Rate)
+	if b.AnyRate {
+		rate = "every sample rate"
+	}
+	fmt.Printf("%s: %d channels, %s\n", p.Name, len(p.Channels), rate)
+	for _, f := range b.Facts {
+		fmt.Println(" ", f)
+	}
 	for ch, chain := range p.Channels {
 		var names []string
 		for _, f := range chain {
@@ -464,6 +482,9 @@ func report(b *importer.Bundle) {
 	fmt.Printf("  bypass level: %.1f dB\n", a.Trim)
 	if a.Attenuation < 0 {
 		fmt.Printf("  both paths lowered by %.1f dB to prevent overload\n", -a.Attenuation)
+	}
+	for _, l := range b.Ignored {
+		fmt.Println("  does nothing:", l)
 	}
 	for _, w := range p.Warnings {
 		fmt.Println("  warning:", w)

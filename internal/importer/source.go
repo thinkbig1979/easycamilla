@@ -21,6 +21,7 @@ type Kind string
 const (
 	Cavern Kind = ""
 	WAV    Kind = "wav"
+	Text   Kind = "text"
 )
 
 // Source is what the user gives: one file or folder, or several dropped files.
@@ -31,6 +32,9 @@ type Source struct {
 	Left string
 	// Both is the answer yes to the question of Bundle.AskBoth.
 	Both bool
+	// Rate is the sample rate of the audio system, for a text file that works
+	// at every rate. Zero: 48 kHz.
+	Rate int
 }
 
 // Original is an untouched copy of a file of the user.
@@ -51,6 +55,11 @@ type Bundle struct {
 	// AskBoth is set if there is one filter, and nobody said yet that it is for
 	// both sides. Sides has one name then.
 	AskBoth bool
+	// Of a text file: Ignored are the lines that do nothing. AnyRate is set if
+	// the filters can be made for other sample rates too.
+	Ignored []string
+	Facts   []string // what each side gets
+	AnyRate bool
 }
 
 // ErrSides is returned if the user must say which filter is for the left speaker.
@@ -78,7 +87,12 @@ func Open(src Source) (*Bundle, error) {
 		}
 		return &Bundle{Profile: p}, nil
 	}
-	b, err := openWavs(files, src)
+	b := &Bundle{}
+	if kind == Text {
+		b, err = openTextFile(files[0], files[1:], src.Rate)
+	} else {
+		b, err = openWavs(files, src)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +104,9 @@ func isType(path string, types ...string) bool {
 	return slices.Contains(types, strings.ToLower(filepath.Ext(path)))
 }
 
-func isYml(path string) bool { return isType(path, ".yml", ".yaml") }
-func isWav(path string) bool { return isType(path, ".wav") }
+func isYml(path string) bool  { return isType(path, ".yml", ".yaml") }
+func isWav(path string) bool  { return isType(path, ".wav") }
+func isText(path string) bool { return isType(path, ".txt") }
 
 func stem(path string) string {
 	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
@@ -109,61 +124,115 @@ func choose(paths []string) (kind Kind, files []string, name string, err error) 
 		}
 		files = append(files, p)
 	}
-	folder := filepath.Base(filepath.Dir(files[0]))
+	folder, whole := filepath.Base(filepath.Dir(files[0])), ""
 	if len(files) == 1 {
 		info, err := os.Stat(files[0])
 		if err != nil {
 			return "", nil, "", err
 		}
 		if info.IsDir() {
-			folder = filepath.Base(files[0])
-			entries, err := os.ReadDir(files[0])
-			if err != nil {
+			folder, whole = filepath.Base(files[0]), files[0]
+			if files, err = inFolder(whole); err != nil {
 				return "", nil, "", err
 			}
-			var wavs []string
-			for _, e := range entries {
-				if isYml(e.Name()) {
-					return Cavern, files, folder, nil // Load checks that it is the only one
-				}
-				if isWav(e.Name()) && !strings.HasPrefix(e.Name(), ".") {
-					wavs = append(wavs, filepath.Join(files[0], e.Name()))
-				}
-			}
-			if len(wavs) == 0 {
-				return "", nil, "", fmt.Errorf("there is no correction in the folder %s: no .yml file from Cavern, and no WAV files", folder)
-			}
-			return WAV, wavs, folder, tooMany(wavs)
 		}
 	}
 	// The .yml of an export says how the WAV files next to it are used.
-	var ymls []string
-	for _, p := range files {
-		if isYml(p) {
-			ymls = append(ymls, p)
-		}
-	}
-	if len(ymls) > 1 {
+	ymls := only(files, isYml)
+	if len(ymls) > 0 && whole != "" {
+		return Cavern, []string{whole}, folder, nil // Load checks that it is the only one
+	} else if len(ymls) > 1 {
 		return "", nil, "", errors.New("import one export at a time")
 	} else if len(ymls) == 1 {
 		return Cavern, ymls, folder, nil
 	}
 	for _, p := range files {
 		if isType(p, ".csv", ".tsv") {
-			return "", nil, "", fmt.Errorf("%s is a table, which can be a measurement as well as a correction. Used as a correction, a measurement can be loud. Export WAV files with filters instead", filepath.Base(p))
+			return "", nil, "", fmt.Errorf("%s is a table, which can be a measurement as well as a correction. Used as a correction, a measurement can be loud. Export a text file with EQ filters or WAV files instead", filepath.Base(p))
 		}
-		if !isWav(p) {
-			return "", nil, "", fmt.Errorf("cannot import %s. Choose the .yml file of a Cavern export, or WAV files with filters", filepath.Base(p))
+		if !isWav(p) && !isText(p) {
+			return "", nil, "", fmt.Errorf("cannot import %s. Choose the .yml file of a Cavern export, a text file with EQ filters, or WAV files with filters", filepath.Base(p))
 		}
 	}
-	if len(files) == 1 {
-		return WAV, files, stem(files[0]), nil
+	// So does a text file with filters. Another text file can be a readme.
+	wavs, texts := only(files, isWav), only(files, isText)
+	if len(files) > 1 || whole != "" {
+		if texts, err = withFilters(texts, len(wavs) > 0); err != nil {
+			return "", nil, "", err
+		}
 	}
-	name, _ = cutSide(stem(files[0]))
-	if other, _ := cutSide(stem(files[1])); name == "" || name != other {
+	if len(texts) > 0 {
+		if name = folder; whole == "" {
+			name = stem(texts[0])
+			texts = append(texts, wavs...) // openText must use them all
+		}
+		return Text, texts, name, nil
+	}
+	if len(wavs) == 0 {
+		return "", nil, "", fmt.Errorf("there is no correction in %s: no .yml file from Cavern, no text file with EQ filters, and no WAV files", folder)
+	}
+	if whole != "" {
+		return WAV, wavs, folder, tooMany(wavs)
+	} else if len(wavs) == 1 {
+		return WAV, wavs, stem(wavs[0]), nil
+	}
+	name, _ = cutSide(stem(wavs[0]))
+	if other, _ := cutSide(stem(wavs[1])); name == "" || name != other {
 		name = folder
 	}
-	return WAV, files, name, tooMany(files)
+	return WAV, wavs, name, tooMany(wavs)
+}
+
+func only(files []string, is func(string) bool) (list []string) {
+	for _, p := range files {
+		if is(p) {
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+// inFolder lists what can be a correction.
+func inFolder(dir string) (files []string, err error) {
+	entries, err := os.ReadDir(dir)
+	for _, e := range entries {
+		if n := e.Name(); isYml(n) || (isWav(n) || isText(n)) && !strings.HasPrefix(n, ".") {
+			files = append(files, filepath.Join(dir, n))
+		}
+	}
+	return files, err
+}
+
+// withFilters finds the one text file with EQ filters. Files in which all of
+// them are switched off count only if there is nothing else.
+func withFilters(texts []string, wavs bool) ([]string, error) {
+	var on, off []string
+	for _, p := range texts {
+		raw, err := readFile(p, maxTextBytes)
+		if err != nil {
+			continue // it cannot be chosen, and the rest may be fine
+		}
+		lines, err := decode(raw)
+		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(lines, isCommand) {
+			on = append(on, p)
+		} else if slices.ContainsFunc(lines, func(l string) bool { return isCommand(strings.TrimLeft(l, "# \t")) }) {
+			off = append(off, p)
+		}
+	}
+	if len(on) == 0 && !wavs {
+		on = off
+	}
+	if len(on) > 1 {
+		var names []string
+		for _, p := range on {
+			names = append(names, filepath.Base(p))
+		}
+		return nil, fmt.Errorf("found %d text files with EQ filters. Choose the one you want: %s", len(on), strings.Join(names, ", "))
+	}
+	return on, nil
 }
 
 func tooMany(wavs []string) error {
@@ -255,6 +324,27 @@ func checkLevel(name string, taps []float64) error {
 		return fmt.Errorf("%s is almost silent", name)
 	}
 	return nil
+}
+
+// openTextFile reads a text file, which must use all of these WAV files.
+func openTextFile(path string, wavs []string, rate int) (*Bundle, error) {
+	raw, err := readFile(path, maxTextBytes)
+	if err != nil {
+		return nil, err
+	}
+	if rate == 0 {
+		rate = 48000
+	}
+	b, err := openText(filepath.Dir(path), filepath.Base(path), raw, rate)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range wavs {
+		if !slices.ContainsFunc(b.Originals, func(o Original) bool { return filepath.Base(o.Name) == filepath.Base(w) }) {
+			return nil, fmt.Errorf("%s does not use %s. Choose one of the two", filepath.Base(path), filepath.Base(w))
+		}
+	}
+	return b, nil
 }
 
 // openWavs makes a stereo correction of one stereo file, or two mono files.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -292,4 +293,72 @@ func TestGuardEndsWithTheAttempts(t *testing.T) {
 	a.Change(func(f *fakeaudio.State) { f.Default = "dac" })
 	time.Sleep(300 * time.Millisecond)
 	a.Expect("the user decided", "dac 50%")
+}
+
+// request sends one request to the daemon, as a window does.
+func request(t *testing.T, d *daemon, q Request) <-chan Response {
+	t.Helper()
+	q.Version = Protocol
+	ours, theirs := net.Pipe()
+	answer := make(chan Response, 1)
+	go d.serve(theirs)
+	go func() {
+		_ = json.NewEncoder(ours).Encode(q)
+		var r Response
+		_ = json.NewDecoder(ours).Decode(&r)
+		answer <- r
+	}()
+	return answer
+}
+
+// Making the filters for a new sample rate takes time. Meanwhile the daemon
+// answers, and "off" wins from an apply that was asked before it.
+func TestTheDaemonAnswersWhileFiltersAreMade(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("speaker", 50, false)
+	d := newDaemon(t)
+	path := filepath.Join(t.TempDir(), "eq.txt")
+	if err := os.WriteFile(path, []byte("Filter: ON PK Fc 50 Hz Gain -6 dB Q 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.lib.Import(importer.Source{Paths: []string{path}, Rate: 48000}, "eq"); err != nil {
+		t.Fatal(err)
+	}
+	a.Change(func(s *fakeaudio.State) { s.Rate = 96000 })
+	// Another process has the library: making waits for as long as we like.
+	lock, err := os.OpenFile(filepath.Join(d.dirs.Profiles(), ".lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	apply := request(t, d, Request{Op: "apply", Profile: Ref{ID: "eq"}})
+	select {
+	case r := <-apply:
+		t.Fatalf("control: the apply does not wait: %+v", r)
+	case <-time.After(300 * time.Millisecond):
+	}
+	for _, op := range []string{"status", "off"} {
+		select {
+		case r := <-request(t, d, Request{Op: op}):
+			if r.Error != "" {
+				t.Errorf("%s: %s", op, r.Error)
+			}
+		case <-time.After(20 * time.Second): // it would wait for ever
+			t.Fatalf("%s waits", op)
+		}
+	}
+	_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if r := <-apply; !strings.Contains(r.Error, "meanwhile") {
+		t.Errorf("the filters were turned off later, and the apply goes on: %q", r.Error)
+	}
+	// The next one gets the filters for 96 kHz, and only misses the engine.
+	if r := <-request(t, d, Request{Op: "apply", Profile: Ref{ID: "eq"}}); !strings.Contains(r.Error, "nonexistent") {
+		t.Errorf("%q", r.Error)
+	}
+	if e, err := d.lib.Find("eq"); err != nil || e.Versions[0].Rates[96000] == "" {
+		t.Error(e, err)
+	}
 }

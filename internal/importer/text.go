@@ -1,0 +1,641 @@
+package importer
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+// Text files with EQ filters, in the notation of Equalizer APO, which other
+// programs write too. That program skips a line that it cannot read. Here such
+// a line is an error, so that nobody hears half a correction.
+
+// Limits for files that can come from anywhere.
+const (
+	maxTextBytes = 4 << 20
+	maxLines     = 20000
+	maxFilters   = 100 // per side
+	maxFiles     = 8   // Convolution lines
+	maxDB        = 100 // of one value
+	maxDelay     = 5   // seconds
+	maxListed    = 200 // ignored lines
+)
+
+// refused are the commands that we cannot do exactly.
+var refused = map[string]string{
+	"Copy":               "mixes or copies channels, which is not supported",
+	"Include":            "reads another file. Put the lines of that file in this one instead",
+	"Device":             "limits the filters to some devices. Keep only the filters for this output, without the Device line",
+	"Stage":              "chooses another place for the filters, which is not supported",
+	"If":                 "is a condition, which is not supported. Keep only the lines that you need",
+	"ElseIf":             "is a condition, which is not supported. Keep only the lines that you need",
+	"Else":               "is a condition, which is not supported. Keep only the lines that you need",
+	"EndIf":              "is a condition, which is not supported. Keep only the lines that you need",
+	"Eval":               "is a formula, which is not supported. Write the value itself",
+	"VSTPlugin":          "needs a plugin, which is not supported",
+	"LoudnessCorrection": "changes with the volume, which is not supported",
+	"GraphicEQ":          "is not supported yet",
+}
+
+var allowed = []string{"Preamp", "Delay", "Channel", "Filter", "Convolution"}
+
+// command finds the command of a line. wrong is the right spelling, if only
+// the capitals differ.
+func command(line string) (name, value, wrong string) {
+	key, value, found := strings.Cut(line, ":")
+	if !found {
+		return "", "", ""
+	}
+	key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+	if numbered.MatchString(key) {
+		key = strings.TrimRightFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsDigit(r) })
+	} else if strings.HasPrefix(key, "Filter") && switched.MatchString(value) {
+		key = "Filter" // "Filter A: ON ..." counts too
+	}
+	if refused[key] != "" || slices.Contains(allowed, key) {
+		return key, value, ""
+	}
+	for name := range refused {
+		if strings.EqualFold(name, key) {
+			return "", "", name
+		}
+	}
+	for _, name := range allowed {
+		if strings.EqualFold(name, key) {
+			return "", "", name
+		}
+	}
+	return "", "", ""
+}
+
+var (
+	numbered = regexp.MustCompile(`(?i)^filter\s*\d*$`)
+	switched = regexp.MustCompile(`^(ON|OFF)\b`)
+)
+
+func lineError(line int, format string, a ...any) error {
+	return fmt.Errorf("line %d: %w", line, fmt.Errorf(format, a...))
+}
+
+type convolution struct {
+	line    int
+	name    string // as in the file
+	channel int    // of the file, counted around
+}
+
+// chain is what the file does with one side. The order does not matter,
+// because every part is linear and nothing mixes the sides.
+type chain struct {
+	preamp  float64 // dB
+	filters []eqFilter
+	files   []convolution
+	delays  []delay
+}
+
+type delay struct {
+	value float64
+	ms    bool // otherwise samples
+}
+
+// parsed is a text file, for any sample rate.
+type parsed struct {
+	sides   [2]chain
+	ignored []string
+	active  int // lines that do something
+	off     int // filters that are switched off
+}
+
+// decode returns the lines of a text file from any system.
+func decode(raw []byte) ([]string, error) {
+	var s string
+	raw = bytes.TrimPrefix(raw, []byte("\ufeff"))
+	switch {
+	case bytes.HasPrefix(raw, []byte{0xff, 0xfe}) || bytes.HasPrefix(raw, []byte{0xfe, 0xff}):
+		var order binary.ByteOrder = binary.LittleEndian
+		if raw[0] == 0xfe {
+			order = binary.BigEndian
+		}
+		var u []uint16
+		for raw = raw[2:]; len(raw) >= 2; raw = raw[2:] {
+			u = append(u, order.Uint16(raw))
+		}
+		s = string(utf16.Decode(u))
+	case utf8.Valid(raw):
+		s = string(raw)
+	default: // a Windows code page. Only names and remarks can have such letters.
+		r := make([]rune, len(raw))
+		for i, b := range raw {
+			r[i] = rune(b)
+		}
+		s = string(r)
+	}
+	if strings.ContainsRune(s, 0) {
+		return nil, errors.New("this is not a text file")
+	}
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
+	lines := strings.Split(s, "\n")
+	if len(lines) > maxLines {
+		return nil, fmt.Errorf("the file has %d lines, the limit is %d", len(lines), maxLines)
+	}
+	return lines, nil
+}
+
+// clean makes a line fit to show: no control characters, and not too long.
+func clean(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return ' '
+		} else if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > 120 {
+		s = string(r[:120]) + "..."
+	}
+	return strings.TrimSpace(s)
+}
+
+func parse(raw []byte) (*parsed, error) {
+	lines, err := decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	p := &parsed{}
+	ignore := func(format string, a ...any) { p.ignored = append(p.ignored, fmt.Sprintf(format, a...)) }
+	on := []int{0, 1} // the sides that the lines apply to
+	files := 0
+	for i, line := range lines {
+		n := i + 1
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if line[0] == '#' {
+			if line = strings.TrimSpace(strings.TrimLeft(line, "#")); isCommand(line) {
+				p.off++
+				ignore("Line %d, switched off by #: %s", n, clean(line))
+			}
+			continue
+		}
+		name, value, wrong := command(line)
+		if wrong != "" {
+			return nil, lineError(n, "write %q with these capitals, otherwise other programs skip the line", wrong)
+		}
+		if name == "" {
+			ignore("Line %d: %s", n, clean(line))
+			continue
+		}
+		if name != "Convolution" { // a file name can have a #
+			value, _, _ = strings.Cut(value, "#")
+			value = strings.TrimSpace(value)
+		}
+		if name == "Device" && strings.EqualFold(value, "all") || name == "Stage" && value == "post-mix" {
+			continue
+		}
+		if why := refused[name]; why != "" {
+			return nil, lineError(n, "%s %s", name, why)
+		}
+		if strings.Contains(value, "`") {
+			return nil, lineError(n, "formulas are not supported. Write the value itself")
+		}
+		// each changes the selected sides.
+		each := func(f func(i int, c *chain)) {
+			p.active++
+			for i, side := range on {
+				f(i, &p.sides[side])
+			}
+		}
+		switch name {
+		case "Channel":
+			if on, err = channels(value); err != nil {
+				return nil, lineError(n, "%w", err)
+			}
+		case "Preamp":
+			v, err := amount(value, "dB")
+			if err != nil {
+				return nil, lineError(n, "%w. Expected, for example: Preamp: -6 dB", err)
+			}
+			each(func(_ int, c *chain) { c.preamp += v })
+		case "Delay":
+			d := delay{ms: true}
+			if d.value, err = amount(value, "ms"); err != nil {
+				d.ms = false
+				d.value, err = amount(value, "samples")
+			}
+			if err != nil || d.value < 0 {
+				return nil, lineError(n, "%q is not a delay. Expected, for example: Delay: 2.5 ms", clean(value))
+			}
+			each(func(_ int, c *chain) { c.delays = append(c.delays, d) })
+		case "Filter":
+			f, err := filter(value)
+			if err != nil {
+				return nil, lineError(n, "%w", err)
+			} else if f == nil {
+				p.off++
+				continue
+			}
+			f.line = n
+			each(func(_ int, c *chain) { c.filters = append(c.filters, *f) })
+		case "Convolution":
+			if value == "" {
+				return nil, lineError(n, "the name of the WAV file is missing")
+			}
+			if files++; files > maxFiles {
+				return nil, lineError(n, "there are more than %d Convolution lines", maxFiles)
+			}
+			each(func(i int, c *chain) { c.files = append(c.files, convolution{n, value, i}) })
+		}
+		for _, c := range p.sides {
+			if len(c.filters) > maxFilters {
+				return nil, lineError(n, "there are more than %d filters for one side", maxFilters)
+			}
+		}
+	}
+	if more := len(p.ignored) - maxListed; more > 0 {
+		p.ignored = append(p.ignored[:maxListed], fmt.Sprintf("And %d more lines", more))
+	}
+	return p, nil
+}
+
+func isCommand(line string) bool {
+	name, _, _ := command(line)
+	return name != ""
+}
+
+// channels reads a selection. The result has each side once, in the order of
+// the device, as the channels of a Convolution file are dealt out.
+func channels(value string) ([]int, error) {
+	var on [2]bool
+	words := strings.Fields(value)
+	for _, w := range words {
+		switch strings.ToUpper(w) {
+		case "ALL":
+			on = [2]bool{true, true}
+		case "L", "1":
+			on[0] = true
+		case "R", "2":
+			on[1] = true
+		default:
+			return nil, fmt.Errorf("channel %q is not left or right, and only stereo can be used", clean(w))
+		}
+	}
+	if len(words) == 0 {
+		return nil, errors.New("the channel is missing. Expected, for example: Channel: L")
+	}
+	var list []int
+	for i, v := range on {
+		if v {
+			list = append(list, i)
+		}
+	}
+	return list, nil
+}
+
+var (
+	digits    = regexp.MustCompile(`^[+-]?\d+([.,]\d*)?([eE][+-]?\d+)?$|^[+-]?[.,]\d+$`)
+	thousands = regexp.MustCompile(`^\d+\.\d{3}$`)
+	unclear   = regexp.MustCompile(`^(\d{1,3}),(\d{3})$`)
+	glued     = regexp.MustCompile(`^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)(dB|Hz|ms|samples)$`)
+)
+
+// number reads a number, with a dot or a comma.
+func number(s string) (float64, error) {
+	if !digits.MatchString(s) {
+		return 0, fmt.Errorf("%q is not a number", clean(s))
+	}
+	v, err := strconv.ParseFloat(strings.Replace(s, ",", ".", 1), 64)
+	if err != nil || math.Abs(v) > 1e6 {
+		return 0, fmt.Errorf("%s is out of range", clean(s))
+	}
+	return v, nil
+}
+
+// decibels reads a gain. No correction needs more.
+func decibels(s string) (float64, error) {
+	v, err := number(s)
+	if err == nil && math.Abs(v) > maxDB {
+		err = fmt.Errorf("%g dB is too much for a correction", v)
+	}
+	return v, err
+}
+
+// frequency reads Hz. Room EQ Wizard writes 1250 as 1.250 in some countries.
+func frequency(s string) (float64, error) {
+	if m := unclear.FindStringSubmatch(s); m != nil {
+		return 0, fmt.Errorf("%s Hz can mean %s%s or %s.%s. Write it without the comma", s, m[1], m[2], m[1], strings.TrimRight(m[2], "0"))
+	}
+	if thousands.MatchString(s) {
+		s = strings.Replace(s, ".", "", 1)
+	}
+	return number(s)
+}
+
+// words splits a value, also where a number and its unit stick together.
+func words(value string) (list []string) {
+	for _, w := range strings.Fields(value) {
+		if m := glued.FindStringSubmatch(w); m != nil {
+			list = append(list, m[1], m[2])
+		} else {
+			list = append(list, w)
+		}
+	}
+	return list
+}
+
+// amount reads a number with its unit, and nothing else.
+func amount(value, unit string) (float64, error) {
+	w := words(value)
+	if len(w) != 2 || w[1] != unit {
+		return 0, fmt.Errorf("%q has no number in %s", clean(value), unit)
+	}
+	if unit == "dB" {
+		return decibels(w[0])
+	}
+	return number(w[0])
+}
+
+type eqType struct {
+	kind   eqKind
+	needs  bool    // a Q or a bandwidth
+	q      float64 // the default
+	corner bool
+}
+
+var eqTypes = map[string]eqType{
+	"PK": {kind: peaking, needs: true}, "PEQ": {kind: peaking, needs: true}, "Modal": {kind: peaking, needs: true},
+	"LP": {kind: lowPass, q: math.Sqrt2 / 2}, "LPQ": {kind: lowPass, q: math.Sqrt2 / 2},
+	"HP": {kind: highPass, q: math.Sqrt2 / 2}, "HPQ": {kind: highPass, q: math.Sqrt2 / 2},
+	"BP": {kind: bandPass, q: math.Sqrt2 / 2}, "NO": {kind: notch, q: 30}, "AP": {kind: allPass, needs: true},
+	"LS": {kind: lowShelf, corner: true}, "LSC": {kind: lowShelf}, "HS": {kind: highShelf, corner: true}, "HSC": {kind: highShelf},
+}
+
+// filter reads the value of a Filter line. It returns nil if that is off.
+func filter(value string) (*eqFilter, error) {
+	w := words(value)
+	if len(w) == 0 || w[0] != "ON" && w[0] != "OFF" {
+		return nil, errors.New("a filter starts with ON or OFF. Expected, for example: Filter: ON PK Fc 100 Hz Gain -3 dB Q 2")
+	}
+	if w[0] == "OFF" || len(w) == 2 && w[1] == "None" {
+		return nil, nil
+	}
+	if len(w) == 1 {
+		return nil, errors.New("the type of the filter is missing")
+	}
+	if w[1] == "IIR" {
+		return nil, errors.New("IIR coefficients work at one sample rate only, and are not supported")
+	}
+	t, ok := eqTypes[w[1]]
+	if !ok {
+		return nil, fmt.Errorf("filter type %q is not known. The types are PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS and HSC", clean(w[1]))
+	}
+	f := &eqFilter{kind: t.kind}
+	kind := w[1]
+	w = w[2:]
+	if len(w) >= 2 && w[1] == "dB" { // LSC 6 dB Fc ...
+		v, err := decibels(w[0])
+		if err != nil {
+			return nil, err
+		} else if !f.shelf() {
+			return nil, fmt.Errorf("a slope of %g dB does not belong to %s", v, kind)
+		} else if v <= 0 {
+			return nil, errors.New("the slope must be more than 0 dB")
+		}
+		f.slope = v / 12
+		w = w[2:]
+	}
+	seen := map[string]bool{}
+	for len(w) > 0 {
+		key := w[0]
+		if key == "T60" { // a remark of Room EQ Wizard: T60 target 100 ms
+			if w = w[1:]; len(w) >= 3 && w[0] == "target" && w[2] == "ms" {
+				w = w[3:]
+			}
+			continue
+		}
+		unit := map[string]string{"Fc": "Hz", "Gain": "dB", "Q": "", "BW": "Oct"}
+		u, known := unit[key]
+		if !known {
+			return nil, fmt.Errorf("%q is not known in a filter", clean(key))
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("%s is given twice", key)
+		}
+		seen[key] = true
+		w = w[1:]
+		if key == "BW" { // the unit comes first
+			if len(w) == 0 || w[0] != u {
+				return nil, errors.New("only a bandwidth in octaves is supported: BW Oct 0.5")
+			}
+			w, u = w[1:], ""
+		}
+		if len(w) == 0 {
+			return nil, fmt.Errorf("the value of %s is missing", key)
+		}
+		read := map[string]func(string) (float64, error){"Fc": frequency, "Gain": decibels}[key]
+		if read == nil {
+			read = number
+		}
+		v, err := read(w[0])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		if w = w[1:]; u != "" {
+			if len(w) == 0 || w[0] != u {
+				return nil, fmt.Errorf("%s must be in %s", key, u)
+			}
+			w = w[1:]
+		}
+		if key != "Gain" && v <= 0 {
+			return nil, fmt.Errorf("%s must be more than 0", key)
+		}
+		switch key {
+		case "Fc":
+			f.fc = v
+		case "Gain":
+			f.gain = v
+		case "Q":
+			f.q = v
+		case "BW":
+			f.bw = v
+		}
+	}
+	hasGain := f.shelf() || f.kind == peaking
+	switch {
+	case !seen["Fc"]:
+		return nil, errors.New("Fc is missing, the frequency of the filter")
+	case hasGain && !seen["Gain"]:
+		return nil, fmt.Errorf("%s needs a Gain", kind)
+	case !hasGain && f.gain != 0:
+		return nil, fmt.Errorf("%s has no Gain", kind)
+	case seen["Q"] && seen["BW"]:
+		return nil, errors.New("give Q or BW, not both")
+	case f.shelf() && seen["BW"]:
+		return nil, errors.New("BW is not supported for a shelf. Use Q, or a slope in dB")
+	case f.slope > 0 && seen["Q"]:
+		return nil, errors.New("give Q or a slope in dB, not both")
+	case t.needs && f.q == 0 && f.bw == 0:
+		return nil, fmt.Errorf("%s needs a Q, or BW Oct", kind)
+	}
+	if f.shelf() && f.q == 0 && f.slope == 0 {
+		f.slope = 0.9 // and then Fc is the centre, for LS and HS too
+	} else {
+		f.corner = t.corner
+	}
+	if f.q == 0 && f.bw == 0 {
+		f.q = t.q
+	}
+	return f, nil
+}
+
+// openText makes a correction of a text file. The WAV files it names must be
+// in its folder.
+func openText(dir, name string, raw []byte, rate int) (*Bundle, error) {
+	p, err := parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if p.active == 0 && p.off > 0 {
+		return nil, errors.New("no filter is switched on in this file. Open it in a text editor, and remove the # before the one you want, or change OFF to ON")
+	} else if p.active == 0 {
+		return nil, errors.New("there is no filter in this file")
+	}
+	b := &Bundle{Kind: Text, Originals: []Original{{name, raw}}, Ignored: p.ignored, AnyRate: true}
+	wavs := map[string][][]float64{}
+	for _, c := range append(slices.Clone(p.sides[0].files), p.sides[1].files...) {
+		if wavs[c.name] != nil {
+			continue
+		}
+		o, err := beside(dir, c.name)
+		if err != nil {
+			return nil, lineError(c.line, "%w", err)
+		}
+		taps, r, err := readFir(o.Name, o.Data)
+		if err != nil {
+			return nil, lineError(c.line, "%w", err)
+		}
+		if !b.AnyRate && r != rate {
+			return nil, lineError(c.line, "%s is for %g kHz, another file for %g kHz", o.Name, float64(r)/1000, float64(rate)/1000)
+		}
+		wavs[c.name], rate, b.AnyRate = taps, r, false
+		if !slices.ContainsFunc(b.Originals, func(x Original) bool { return x.Name == o.Name }) {
+			b.Originals = append(b.Originals, o)
+		}
+	}
+	var sides [2]side
+	for i := range sides {
+		if i == 1 && p.sides[1].same(p.sides[0]) {
+			sides[1] = sides[0]
+			break
+		}
+		if sides[i], err = p.sides[i].side(rate, wavs); err != nil {
+			return nil, err
+		}
+		if err := checkLevel([]string{"the left side", "the right side"}[i], sides[i].taps); err != nil {
+			return nil, err
+		}
+	}
+	b.Profile = made(rate, sides)
+	left, right := p.sides[0].describe(wavs, sides[0].delay, rate), p.sides[1].describe(wavs, sides[1].delay, rate)
+	if b.Facts = []string{"Left: " + left, "Right: " + right}; p.sides[0].same(p.sides[1]) {
+		b.Facts = []string{"Both sides: " + left}
+	}
+	return b, nil
+}
+
+func (c chain) same(d chain) bool {
+	return c.preamp == d.preamp && slices.Equal(c.filters, d.filters) && slices.Equal(c.files, d.files) && slices.Equal(c.delays, d.delays)
+}
+
+// side makes the FIR and the delay for a sample rate.
+func (c chain) side(rate int, wavs map[string][][]float64) (s side, err error) {
+	if s.taps, err = fir(c.filters, rate); err != nil {
+		return s, err
+	}
+	for _, f := range c.files {
+		channels := wavs[f.name]
+		s.taps = convolve(s.taps, channels[f.channel%len(channels)])
+		if len(s.taps) > 2*longest(rate) {
+			return s, lineError(f.line, "all files together are too long")
+		}
+	}
+	s.taps = convolve(s.taps, []float64{factor(c.preamp)})
+	for _, d := range c.delays {
+		if d.ms {
+			d.value *= float64(rate) / 1000
+		}
+		if s.delay += int(math.Floor(d.value + 0.5)); s.delay > maxDelay*rate {
+			return s, fmt.Errorf("the delay is longer than %d seconds", maxDelay)
+		}
+	}
+	return s, nil
+}
+
+var fullPath = regexp.MustCompile(`^([A-Za-z]:|[\\/])`)
+
+// beside reads a file next to the text file. The system itself refuses a path
+// that leaves the folder, also through a symbolic link.
+func beside(dir, name string) (o Original, err error) {
+	if fullPath.MatchString(name) {
+		return o, fmt.Errorf("%s is a full path. Put the WAV file in the folder of the text file, and write the line with only its name", clean(name))
+	}
+	outside := fmt.Errorf("%s is outside the folder of the text file", clean(name))
+	o.Name = filepath.ToSlash(filepath.Clean(strings.ReplaceAll(name, `\`, "/")))
+	if !filepath.IsLocal(o.Name) {
+		return o, outside
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return o, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(o.Name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return o, fmt.Errorf("%s does not exist in the folder of the text file", clean(name))
+	} else if err != nil && strings.Contains(err.Error(), "escapes") {
+		return o, outside
+	} else if err != nil {
+		return o, err
+	}
+	defer f.Close()
+	o.Data, err = readAll(f, maxWavBytes)
+	return o, err
+}
+
+// describe tells what a side gets. The delay is in ms, for a sample rate.
+func (c chain) describe(wavs map[string][][]float64, delay int, rate int) string {
+	var parts []string
+	if n := len(c.filters); n == 1 {
+		parts = append(parts, "1 filter")
+	} else if n > 1 {
+		parts = append(parts, fmt.Sprintf("%d filters", n))
+	}
+	for _, f := range c.files {
+		name := clean(f.name)
+		if n := len(wavs[f.name]); n > 1 {
+			name = fmt.Sprintf("%s, channel %d", name, f.channel%n+1)
+		}
+		parts = append(parts, name)
+	}
+	if c.preamp != 0 {
+		parts = append(parts, fmt.Sprintf("volume %+.3g dB", c.preamp))
+	}
+	if delay > 0 {
+		parts = append(parts, fmt.Sprintf("delay %.2g ms", float64(delay)/float64(rate)*1000))
+	}
+	if len(parts) == 0 {
+		return "no change"
+	}
+	return strings.Join(parts, ", ")
+}

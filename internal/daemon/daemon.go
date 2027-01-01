@@ -197,6 +197,7 @@ type daemon struct {
 	starting time.Time     // start the last profile, trying since then; zero: no
 	guard    *system.Guard // while the filters are gone by a restart of PipeWire
 	leaving  bool          // the program is being removed
+	wishes   int           // counts the requests that turn the filters on or off
 }
 
 // settled ends the attempts to start: it worked, or nobody wants it any more.
@@ -534,21 +535,24 @@ func (d *daemon) options(s Settings) generator.Options {
 }
 
 func (d *daemon) handle(q Request) (Response, error) {
+	if slices.Contains([]string{"apply", "start", "undo", "off", "leave"}, q.Op) {
+		d.wishes++
+	}
 	switch q.Op {
 	case "status":
 		return Response{}, nil
 	case "apply":
-		return d.apply(q.Profile, q.Confirmed, false)
+		return d.applyAside(q.Profile, q.Confirmed)
 	case "start":
 		if d.saved.Active == nil {
 			return Response{}, errors.New("no profile was used yet")
 		}
-		return d.apply(*d.saved.Active, q.Confirmed, false)
+		return d.applyAside(*d.saved.Active, q.Confirmed)
 	case "undo":
 		if d.saved.Previous == nil {
 			return Response{}, errors.New("there is no previous profile")
 		}
-		return d.apply(*d.saved.Previous, q.Confirmed, false)
+		return d.applyAside(*d.saved.Previous, q.Confirmed)
 	case "set":
 		return d.set(q)
 	case "switch":
@@ -572,27 +576,71 @@ func (d *daemon) handle(q Request) (Response, error) {
 // loudnessStep is the increase in dB that needs a confirmation.
 const loudnessStep = 3
 
-func (d *daemon) apply(ref Ref, confirmed *Louder, auto bool) (r Response, err error) {
-	next := &loaded{ref: ref}
-	var e library.Entry
-	if next.profile, e, err = d.lib.Load(ref.ID, ref.Version); err != nil {
-		return r, err
+// load reads and analyses a profile, for the rate of the running filters, or
+// else of the audio system. It does not use the state of the daemon, because
+// it can take a second: a text file at a new rate needs new filters.
+func load(lib *library.Library, ref Ref, rate int) (*loaded, error) {
+	if rate == 0 {
+		// Zero if unknown. The start of the session then reports the problem.
+		rate, _ = system.GraphRate()
+	}
+	p, e, err := lib.LoadAt(ref.ID, ref.Version, rate)
+	if err != nil {
+		return nil, err
 	}
 	if ref.Version == 0 {
-		next.ref.Version = e.Current
+		ref.Version = e.Current
 	}
-	if n := len(next.profile.Channels); n != 2 {
-		return r, fmt.Errorf("only stereo is supported, %s has %d channels", e.Name, n)
+	if n := len(p.Channels); n != 2 {
+		return nil, fmt.Errorf("only stereo is supported, %s has %d channels", e.Name, n)
 	}
-	next.analysis = analysis.Analyse(next.profile)
+	return &loaded{ref: ref, profile: p, analysis: analysis.Analyse(p)}, nil
+}
+
+// rate is that of the running filters, zero if there are none.
+func (d *daemon) rate() int {
+	if d.active == nil {
+		return 0
+	}
+	return d.active.profile.Rate
+}
+
+// applyAside is apply for a request. Others are answered while it loads. The
+// latest wish counts: an "off" that came later must not be undone.
+func (d *daemon) applyAside(ref Ref, confirmed *Louder) (Response, error) {
+	wish, rate := d.wishes, d.rate()
+	d.mu.Unlock()
+	next, err := load(d.lib, ref, rate)
+	d.mu.Lock()
+	d.collect()
+	if err != nil {
+		return Response{}, err
+	}
+	if d.wishes != wish {
+		return Response{}, errors.New("this was not applied, because something else was asked meanwhile")
+	}
+	return d.use(next, confirmed, false)
+}
+
+func (d *daemon) apply(ref Ref, confirmed *Louder, auto bool) (Response, error) {
+	next, err := load(d.lib, ref, d.rate())
+	if err != nil {
+		return Response{}, err
+	}
+	return d.use(next, confirmed, auto)
+}
+
+// use turns on the filters of a loaded profile.
+func (d *daemon) use(next *loaded, confirmed *Louder, auto bool) (r Response, err error) {
+	name := next.profile.Name
 	if d.sess != nil && next.profile.Rate != d.active.profile.Rate {
-		return r, fmt.Errorf("%s is for %d Hz, the filters run at %d Hz", e.Name, next.profile.Rate, d.active.profile.Rate)
+		return r, fmt.Errorf("%s is for %d Hz, the filters run at %d Hz", name, next.profile.Rate, d.active.profile.Rate)
 	}
 	settings := d.settings
 	jump, need, question := d.jump(next, settings), Louder{}, ""
 	if d.sess != nil {
 		if up := next.level() - d.active.level(); up > loudnessStep {
-			need.Sound, question = up, fmt.Sprintf("%s is about %.0f dB louder than the current profile.", e.Name, up)
+			need.Sound, question = up, fmt.Sprintf("%s is about %.0f dB louder than the current profile.", name, up)
 		}
 	}
 	if jump > settings.BypassLouder+tolerance {
@@ -606,7 +654,7 @@ func (d *daemon) apply(ref Ref, confirmed *Louder, auto bool) (r Response, err e
 			}
 		} else {
 			need.Bypass = jump
-			question = strings.TrimSpace(question + fmt.Sprintf(" With your settings, bypass will be %.1f dB louder than the filters of %s.", jump, e.Name))
+			question = strings.TrimSpace(question + fmt.Sprintf(" With your settings, bypass will be %.1f dB louder than the filters of %s.", jump, name))
 		}
 	}
 	if r = need.ask(question, confirmed); r.Confirm != "" {

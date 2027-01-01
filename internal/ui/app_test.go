@@ -309,6 +309,25 @@ func off(tt *gowakutest.Tester, label string) bool {
 	return ok && n.State&semantics.Disabled != 0
 }
 
+// What a text file does, and which of its lines do nothing.
+func TestTextFile(t *testing.T) {
+	f := &fake{preview: client.Preview{Name: "HD 600", Kind: importer.Text, Facts: []string{"Both sides: 10 filters, volume -6.2 dB"}, Ignored: []string{"Line 1: Filter Settings file"}}}
+	for i := range 40 {
+		f.preview.Ignored = append(f.preview.Ignored, fmt.Sprintf("Line %d: Notes: remark %d", i+2, i))
+	}
+	tt := start(t, f)
+	tap(tt, "Import...")
+	if p := fmt.Sprint(tt.FileDialog().Options().Filters); !strings.Contains(p, "*.txt") || !strings.Contains(p, "*.wav") {
+		t.Errorf("the file dialog hides files: %s", p)
+	}
+	tt.FileDialog().Choose("/x/HD 600.txt")
+	tt.Advance(time.Second)
+	sees(t, tt, "Both sides: 10 filters", "41 lines do nothing", "Line 1: Filter Settings file")
+	shot(tt, "import-text")
+	tap(tt, "Import and apply") // still on screen
+	f.expect(t, "check /x/HD 600.txt", "import /x/HD 600.txt as HD 600", "apply new")
+}
+
 // Clear names: the dialog shows which file goes where, and can swap them.
 func TestSwapTheSides(t *testing.T) {
 	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"x L.wav", "x R.wav"}}}

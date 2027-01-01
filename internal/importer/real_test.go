@@ -3,6 +3,7 @@ package importer
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -28,5 +29,18 @@ func TestRealWavs(t *testing.T) {
 	}
 	if _, err := Open(Source{Paths: []string{realFiles(t, "78curves/RIAA.csv")}}); err == nil {
 		t.Error("imports a table")
+	}
+}
+
+func TestRealTexts(t *testing.T) {
+	for name, want := range map[string]string{
+		"78curves/config.txt":          "no filter is switched on in this file",
+		"ash/convolution-template.txt": "with only its name",
+	} {
+		if _, err := Open(Source{Paths: []string{realFiles(t, name)}}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", name, err)
+		} else {
+			t.Log(err)
+		}
 	}
 }

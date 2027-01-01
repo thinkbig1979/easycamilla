@@ -17,7 +17,7 @@ The whole workflow:
 3. **Listen:** press Space to hear the sound with and without the filters.
 
 ### In scope
-- Import the export that Cavern QuickEQ makes for CamillaDSP, and WAV files with filters.
+- Import the export that Cavern QuickEQ makes for CamillaDSP, text files with EQ filters, and WAV files with filters.
 - Check them, apply them, and prove that they are active.
 - Bypass them at matched loudness, without clicks.
 - Keep a library of imports, such as "Laptop desk", and switch between them.
@@ -125,8 +125,9 @@ One window, no navigation. Secondary functions open as dialogs.
 | Cavern CamillaDSP export (`.yml` + WAV) | Main route | 1 |
 | One stereo WAV file, or two mono files with the same rate | Left and right from the last word of the names (L, R, FL, FR, left, right, in any case). Channel 1 of a stereo file is left. Not clear: ask | 2 |
 | One mono WAV file | Ask if it is for both sides. Refused if its name says one side | 2 |
+| Text file with EQ filters (`.txt`) | Converted to one FIR per side, see 4.4 | 2 |
 
-In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. More than one candidate is refused, with the request to choose the files themselves. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
+In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. Then comes a text file with at least one command, and then WAV files. More than one candidate is refused, with the request to choose the files themselves. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
 
 If a file contains anything the app cannot carry over exactly, the import stops and names it. Nothing is dropped silently.
 
@@ -154,6 +155,29 @@ Corrections other than a Cavern export are stored twice: the files of the user, 
 | CamillaDSP accepts the generated configuration (`ValidateConfig`) | Block, show the engine's message |
 
 Gain at or below 0 dB does not exclude every overload, since peaks depend on the music. The app therefore also shows the engine's clipped-sample count.
+
+### 4.4 Text files with EQ filters
+
+The notation is that of Equalizer APO, which other programs write too. Our reader is written from the public reference of that notation and the Audio EQ Cookbook, not from the source of that program, which has another licence.
+
+**Read:** `Preamp`, `Filter` (PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS, HSC), `Channel` (L, R, 1, 2, all), `Delay`, `Convolution`, and `Device: all`.
+
+- Several preamps and delays add up. Each delay is rounded to a sample.
+- Defaults: Q 0.7071 for LP, HP and BP, Q 30 for NO, and a slope of 0.9 (10.8 dB) for a shelf. `Fc` is the centre of a shelf, except for LS and HS with a slope or a Q: then it is the corner.
+- A frequency such as `1.250`, with a dot before exactly three last digits, is 1250 Hz, because Room EQ Wizard writes thousands like that in some countries. `1,250` can mean two things, so it is refused.
+- `Convolution` takes a WAV file from the folder of the text file, or from a folder in it. The system itself refuses a path that leaves it, also through a symbolic link. The channels of the file are dealt out over the selected sides.
+
+**Refused, with the line number and the reason:** Copy, Include, Device (other than all), Stage (other than post-mix), conditions, formulas, plugins, loudness correction, IIR coefficients, another channel than left and right, a command in the wrong capitals, an unknown word in a filter, a value that is missing or not a number, a frequency at or above half the sample rate, and a shelf with `BW`. Equalizer APO skips a line that it cannot read. Here nobody must hear half a correction.
+
+**Listed in the dialog and the terminal:** lines without a command, and commands that are switched off with `#`. If all of them are, the import says that no filter is switched on.
+
+**From text to FIR.** An impulse goes through all filters of a side in 64 bits, then through the convolution files and the preamp. The order of the lines makes no difference, because nothing mixes the sides. The FIR is as long as needed: what is cut off sums to less than -110 dB, which bounds the error at every frequency. The limit is 5.5 s; a filter that needs more is refused as too narrow. Delays stay a separate filter.
+
+**Sample rate.** A text file without `Convolution` works at every rate. The import makes the FIRs for the rate of the audio system. If that is another one later, the library makes them when the filters are turned on, and stores them next to the first ones, or changes nothing if that fails. The background process answers other requests meanwhile, and a later "off" wins.
+
+**Accuracy**, against scipy at 44.1, 48, 96 and 192 kHz: -110 dB or better for each type of filter, relative to its highest gain. The filters of CamillaDSP itself differ by -110 dB or less.
+
+**Limits:** 4 MB, 20,000 lines, 100 filters per side, 8 convolution lines, 100 dB for one value, and 5 s of delay.
 
 ## 5. Signal path and bypass
 
@@ -233,7 +257,7 @@ The previous profile stays one click away.
 - **Playback buffer:** CamillaDSP's PipeWire backend starts with an empty buffer, so one late block causes an audible 21 ms gap. The proof measured this. Linking the output 80 ms after the input leaves a reserve; total delay is then 107 ms. `target_level` does not help, because it only steers rate adjustment.
 - **Dropouts:** the app counts "buffer empty" messages from the engine and shows them.
 - **No feedback:** the app refuses a route where CamillaDSP captures its own output.
-- **Sample rate:** the engine runs at the filter rate. Audio at other rates, such as 44.1 kHz music, is resampled before the filters.
+- **Sample rate:** the engine runs at the filter rate, which must be that of the audio system. Audio at other rates, such as 44.1 kHz music, is resampled before the filters.
 - **Existing configuration:** never read and never overwritten.
 - **Off switch:** "Turn off" restores the normal audio route, under the exit rules below.
 
@@ -281,7 +305,8 @@ Without the filters and the app's volume, the same music can be far louder: the 
 
 | Package | Responsibility |
 | --- | --- |
-| `importer` | Parse Cavern exports and WAV filters, and split them per side |
+| `importer` | Parse Cavern exports, text files and WAV filters, and make one FIR per side |
+| `fft` | Fourier transform |
 | `analysis` | Peak gain, loudness trim, filter delay |
 | `library` | Stored originals, checksums, versions |
 | `generator` | Profile + system settings -> full configuration. Pure function |

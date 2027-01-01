@@ -48,11 +48,14 @@ type State struct {
 	Away    bool // no command gets an answer
 	Calls   int  // commands that were run
 	Twice   bool // a new virtual sink applies its volume too, whatever we ask
+	Rate    int  // the sample rate, zero: pw-metadata fails
 }
+
+var commands = []string{"pactl", "pw-link", "pacat", "pw-metadata"}
 
 // Main is the TestMain of a package that uses this.
 func Main(m *testing.M) {
-	if name := filepath.Base(os.Args[0]); slices.Contains([]string{"pactl", "pw-link", "pacat"}, name) {
+	if name := filepath.Base(os.Args[0]); slices.Contains(commands, name) {
 		os.Exit(fakeCommand(name, os.Args[1:]))
 	}
 	os.Exit(m.Run())
@@ -106,6 +109,10 @@ func fakeCommand(name string, args []string) (code int) {
 			a.Log = append(a.Log, line)
 		}
 		switch {
+		case name == "pw-metadata" && a.Rate != 0:
+			fmt.Printf("update: id:0 key:'clock.rate' value:'%d' type:''\n", a.Rate)
+		case name == "pw-metadata":
+			fail("not in the fake: " + line)
 		case name == "pw-link" && args[0] == "-i":
 			for _, n := range names {
 				fmt.Printf("%s:playback_FL\n%[1]s:playback_FR\n", n)
@@ -202,7 +209,7 @@ type Audio struct {
 func New(t *testing.T) Audio {
 	t.Helper()
 	dir, self := t.TempDir(), must(os.Executable())
-	for _, n := range []string{"pactl", "pw-link", "pacat"} {
+	for _, n := range commands {
 		if err := os.Symlink(self, filepath.Join(dir, n)); err != nil {
 			t.Fatal(err)
 		}

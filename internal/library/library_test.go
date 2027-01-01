@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -255,5 +256,136 @@ func TestOneFilterIsNotImportedWithoutAnAnswer(t *testing.T) {
 	one.Both = true
 	if e, err := l.Import(one, ""); err != nil || gain(t, l, e.ID, 0) != .5 {
 		t.Error(e, err)
+	}
+}
+
+func textFile(t *testing.T, s string) importer.Source {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "eq.txt")
+	put(t, path, []byte(s))
+	return importer.Source{Paths: []string{path}, Rate: 48000}
+}
+
+// A text file works at every rate. The filters are made when they are needed.
+func TestTextAtAnotherRate(t *testing.T) {
+	l := open(t)
+	src := textFile(t, "Delay: 1 ms\nFilter: ON PK Fc 100 Hz Gain -6 dB Q 2\n")
+	e, err := l.Import(src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := e.Versions[0]; e.Name != "eq" || v.Kind != importer.Text || v.Rate != 48000 || !v.AnyRate() {
+		t.Errorf("%+v", v)
+	}
+	if err := os.Remove(src.Paths[0]); err != nil { // not needed any more
+		t.Fatal(err)
+	}
+	for _, rate := range []int{96000, 44100, 96000, 48000, 0} {
+		p, _, err := l.LoadAt(e.ID, 0, rate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := rate
+		if rate == 0 {
+			want = 48000
+		}
+		direct, err := importer.Open(importer.Source{Paths: []string{filepath.Join(l.dir, e.ID, "v1", "original", "eq.txt")}, Rate: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Rate != want || p.Name != "eq" || !slices.Equal(p.Channels[1][0].Taps, direct.Channels[1][0].Taps) || p.Channels[1][1].Delay != direct.Channels[1][1].Delay {
+			t.Errorf("%d: %d Hz, delay %v", rate, p.Rate, p.Channels[1][1].Delay)
+		}
+	}
+	if e, _ = l.Find(e.ID); len(e.Versions) != 1 || len(e.Versions[0].Rates) != 3 || e.Versions[0].Rate != 48000 {
+		t.Errorf("%+v", e)
+	}
+	// Made files are guarded as well.
+	path := filepath.Join(l.dir, e.ID, "v1", "96000", "filter FL.wav")
+	b, _ := os.ReadFile(path)
+	b[len(b)-1] ^= 1
+	put(t, path, b)
+	if _, _, err := l.LoadAt(e.ID, 0, 96000); err == nil || !strings.Contains(err.Error(), "has changed") {
+		t.Error(err)
+	}
+}
+
+func TestOtherKindsKeepTheirRate(t *testing.T) {
+	l := open(t)
+	for _, src := range []importer.Source{from(export(t, .5)), from(wavs(t, "x L.wav", "x R.wav"))} {
+		e, err := l.Import(src, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, _, err := l.LoadAt(e.ID, 0, 44100); err != nil || p.Rate != 48000 || e.Versions[0].AnyRate() {
+			t.Error(p, err)
+		}
+	}
+}
+
+// A failure halfway leaves the profile as it was.
+func TestFailedMakingChangesNothing(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	l := open(t)
+	e, err := l.Import(textFile(t, "Filter: ON PK Fc 23000 Hz Gain -6 dB Q 2\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(l.dir, e.ID)
+	list := func() (names []string) {
+		_ = filepath.WalkDir(dir, func(path string, _ os.DirEntry, _ error) error { names = append(names, path); return nil })
+		b, _ := os.ReadFile(filepath.Join(dir, "profile.json"))
+		return append(names, string(b))
+	}
+	before := list()
+	if _, _, err := l.LoadAt(e.ID, 0, 44100); err == nil || !strings.Contains(err.Error(), "line 1") {
+		t.Errorf("23 kHz at a rate of 44.1 kHz: %v", err)
+	}
+	// profile.json cannot be written, after the filters were.
+	for _, locked := range []string{dir, filepath.Join(dir, "v1")} {
+		if err := os.Chmod(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := l.LoadAt(e.ID, 0, 96000); err == nil {
+			t.Errorf("%s is read-only, and no error", locked)
+		}
+		if err := os.Chmod(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if after := list(); !slices.Equal(before, after) {
+			t.Errorf("before %q\nafter  %q", before, after)
+		}
+	}
+	if p, _, err := l.LoadAt(e.ID, 0, 96000); err != nil || p.Rate != 96000 {
+		t.Error("the next attempt", err)
+	}
+}
+
+// Two processes can need the same rate at the same time.
+func TestMakingTwiceAtOnce(t *testing.T) {
+	l := open(t)
+	e, err := l.Import(textFile(t, "Filter: ON PK Fc 30 Hz Gain -6 dB Q 5\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error)
+	for i := range 8 {
+		go func() {
+			p, _, err := l.LoadAt(e.ID, 0, []int{44100, 96000}[i%2])
+			if err == nil && p.Rate != []int{44100, 96000}[i%2] {
+				err = errors.New("wrong rate")
+			}
+			errs <- err
+		}()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if e, _ = l.Find(e.ID); len(e.Versions[0].Rates) != 3 {
+		t.Errorf("%+v", e.Versions[0].Rates)
 	}
 }

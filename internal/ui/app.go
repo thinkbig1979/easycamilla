@@ -241,7 +241,7 @@ func (s *appState) apply(id string) {
 
 // pick asks for the files of a correction.
 func (s *appState) pick(then func(paths []string)) {
-	d := gowaku.FileDialog{Title: "Choose your correction", Multiple: true, Filters: []gowaku.FileFilter{{Name: "Cavern export, or WAV filters", Patterns: []string{"*.yml", "*.yaml", "*.wav", "*.WAV"}}}}
+	d := gowaku.FileDialog{Title: "Choose your correction", Multiple: true, Filters: []gowaku.FileFilter{{Name: "Cavern export, text file with EQ filters, or WAV filters", Patterns: []string{"*.yml", "*.yaml", "*.txt", "*.TXT", "*.wav", "*.WAV"}}}}
 	gowaku.ShowFileDialog(s.Context(), d, func(paths []string, err error) {
 		if errors.Is(err, gowaku.ErrNoFileDialog) {
 			s.failed(errors.New("this desktop has no file dialog. Drop the files on the window instead"))
@@ -358,6 +358,21 @@ func (d *importDialogState) Build(ctx gowaku.BuildContext) gowaku.Widget {
 	}
 	for _, f := range v.Facts {
 		rows = append(rows, line(f))
+	}
+	if n := len(v.Ignored); n > 0 {
+		title := fmt.Sprintf("%d lines do nothing, as in other programs:", n)
+		if n == 1 {
+			title = "1 line does nothing, as in other programs:"
+		}
+		var lines []gowaku.Widget
+		for _, l := range v.Ignored {
+			lines = append(lines, label(l, th.Text.Caption, th.Color.Ink2))
+		}
+		var list gowaku.Widget = column(lines...)
+		if n > 4 { // the buttons must stay on screen
+			list = basic.SizedBox{Height: 96, Child: basic.Scroll{Child: list}}
+		}
+		rows = append(rows, line(title), list)
 	}
 	for _, n := range v.Warnings {
 		rows = append(rows, control.InfoBar{Open: true, Severity: control.SeverityWarning, Title: "Note", Message: n + "."})

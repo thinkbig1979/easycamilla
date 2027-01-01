@@ -412,7 +412,7 @@ func (m Main) library(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 	} else if len(rows) == 0 {
 		body = basic.Padding{Insets: geom.Symmetric(0, 28), Child: basic.Column{Spacing: theme.Space4, Cross: layout.CrossStretch, Children: []gowaku.Widget{
 			basic.Center{Child: label("Drop your correction here", th.Text.Headline, c.Ink)},
-			basic.Center{Child: label("A CamillaDSP export from Cavern QuickEQ, or WAV files with filters from any program. Or press Ctrl+O.", th.Text.Caption, c.Ink2)},
+			basic.Center{Child: label("A CamillaDSP export from Cavern QuickEQ, a text file with EQ filters, or WAV files with filters. Or press Ctrl+O.", th.Text.Caption, c.Ink2)},
 		}}}
 	}
 	return basic.Column{Spacing: theme.Space10, Cross: layout.CrossStretch, Children: []gowaku.Widget{
@@ -433,7 +433,11 @@ func (m Main) row(ctx gowaku.BuildContext, th *theme.Theme, e library.Entry) gow
 	}
 	for _, v := range e.Versions {
 		if v.Number == e.Current {
-			detail = fmt.Sprintf("FIR, %d channels, %d kHz, imported %s", v.Channels, v.Rate/1000, when(v.Imported, m.State.Now))
+			kind := fmt.Sprintf("FIR, %d channels, %g kHz", v.Channels, float64(v.Rate)/1000)
+			if v.AnyRate() {
+				kind = "EQ filters, every sample rate"
+			}
+			detail = kind + ", imported " + when(v.Imported, m.State.Now)
 			if len(e.Versions) > 1 {
 				detail += fmt.Sprintf(", version %d of %d", e.Current, len(e.Versions))
 			}

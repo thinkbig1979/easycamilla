@@ -138,19 +138,43 @@ type Preview struct {
 	Ask   bool
 	// AskBoth is set if the user must say that one filter is for both sides.
 	AskBoth bool
+	Ignored []string // lines of a text file that do nothing
+}
+
+// atRate adds the sample rate of the audio system, for a text file.
+func atRate(src importer.Source) importer.Source {
+	src.Rate, _ = system.GraphRate() // not known: the default
+	return src
+}
+
+// Open reads a correction for this computer, and changes nothing.
+func (c *Client) Open(src importer.Source) (*importer.Bundle, error) {
+	return importer.Open(atRate(src))
+}
+
+func (c *Client) Import(src importer.Source, name string) (library.Entry, error) {
+	return c.Library.Import(atRate(src), name)
+}
+
+func (c *Client) Reimport(id string, src importer.Source) (library.Entry, error) {
+	return c.Library.Reimport(id, atRate(src))
 }
 
 func (c *Client) Check(src importer.Source) (Preview, error) {
-	p, err := importer.Open(src)
+	p, err := c.Open(src)
 	if err != nil {
 		return Preview{}, err
 	}
 	a := analysis.Analyse(p.Profile)
-	v := Preview{Name: p.Name, Kind: p.Kind, Warnings: p.Warnings, Sides: p.Sides, Ask: p.Ask, AskBoth: p.AskBoth}
+	v := Preview{Name: p.Name, Kind: p.Kind, Warnings: p.Warnings, Sides: p.Sides, Ask: p.Ask, AskBoth: p.AskBoth, Facts: p.Facts, Ignored: p.Ignored}
 	if p.Kind == importer.Cavern {
 		v.Facts = sides(p.Profile)
 	}
-	v.Facts = append(v.Facts, fmt.Sprintf("FIR filters for %g kHz, all files are complete", float64(p.Rate)/1000))
+	if p.AnyRate {
+		v.Facts = append(v.Facts, "Works at every sample rate")
+	} else {
+		v.Facts = append(v.Facts, fmt.Sprintf("FIR filters for %g kHz, all files are complete", float64(p.Rate)/1000))
+	}
 	if a.Trim < -1 {
 		v.Facts = append(v.Facts, fmt.Sprintf("The filters make the sound %.0f dB softer, bypass is matched to that", -a.Trim))
 	}
