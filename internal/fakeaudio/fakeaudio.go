@@ -26,6 +26,7 @@ type Sink struct {
 	Description string
 	Map         string // channel map, default front-left,front-right
 	Stuck       bool   // refuses a new volume or mute
+	Once        bool   // its volume does not change what its monitor gives
 	Step        int    // rounds the volume down to a multiple of this
 }
 
@@ -46,6 +47,7 @@ type State struct {
 	Streams []Stream
 	Away    bool // no command gets an answer
 	Calls   int  // commands that were run
+	Twice   bool // a new virtual sink applies its volume too, whatever we ask
 }
 
 // Main is the TestMain of a package that uses this.
@@ -127,7 +129,8 @@ func fakeCommand(name string, args []string) (code int) {
 						volume[c] = map[string]any{"value": s.Volume[i]}
 					}
 				}
-				list = append(list, map[string]any{"index": s.Index, "name": n, "mute": s.Mute, "flags": flags, "channel_map": s.Map, "description": s.Description, "volume": volume})
+				list = append(list, map[string]any{"index": s.Index, "name": n, "mute": s.Mute, "flags": flags, "channel_map": s.Map, "description": s.Description, "volume": volume,
+					"properties": map[string]string{"monitor.channel-volumes": strconv.FormatBool(!s.Once)}})
 			}
 			fmt.Fprint(os.Stderr, a.Noise)
 			_ = json.NewEncoder(os.Stdout).Encode(list)
@@ -146,7 +149,7 @@ func fakeCommand(name string, args []string) (code int) {
 				fmt.Printf("7\tmodule-null-sink\tsink_name=%s rate=48000\n", virtual)
 			}
 		case args[0] == "load-module":
-			a.Add(virtual, 100, false)
+			a.Add(virtual, 100, false).Once = strings.Contains(line, "monitor.channel-volumes=false") && !a.Twice
 		case args[0] == "unload-module":
 			delete(a.Sinks, virtual)
 		case args[0] == "get-sink-mute":

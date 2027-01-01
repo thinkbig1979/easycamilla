@@ -500,6 +500,47 @@ def nothing_loud_is_heard():
     says("it says so", out, "MUTED")
 
 
+def the_figure_is_what_you_hear():
+    """Room lowers the sound by 10 dB. The volume lowers it too, and only once."""
+    audio.start()
+    for name in ("speaker", "dac"):
+        sink(name, 50, audible=True)
+    prepare("speaker")
+    sh("pactl", "set-default-sink", "speaker")
+    put("dac", 100)
+    tone()
+
+    def loudness(name):
+        time.sleep(0.6)
+        r = Recording(name)
+        time.sleep(0.3)
+        return max(r.peaks()[-20:])
+
+    def measure(what, name, percent):
+        is_level(what, name, percent)
+        plain = -6 + 60 * math.log10(percent / 100)
+        filtered = loudness(name)
+        check(f"{what}: with the filters, 10 dB softer", abs(plain - filtered - 10) < 0.5, f"{plain - filtered:.1f} dB")
+        app("toggle")
+        bypassed = loudness(name)
+        check(f"{what}: bypassed, as loud as with the filters", abs(bypassed - filtered) < 0.5, f"{bypassed - filtered:+.1f} dB")
+        asked = re.search(r"about (\d+) dB louder", app("off")[1])
+        app("-y", "off")
+        after = loudness(name)
+        check(f"{what}: off is as much louder as the question said", bool(asked) and abs(after - filtered - int(asked[1])) < 1, f"{after - filtered:.1f} dB, asked: {asked and asked[1]}")
+
+    plain = loudness("speaker")
+    check("control: a tone of -6 dBFS at 50%", abs(plain + 24.1) < 0.5, f"{plain:.1f} dBFS")
+    on()
+    measure("50%", "speaker", 50)
+    on("start")
+    put(VIRTUAL, 30)
+    measure("30%, set with the volume keys", "speaker", 30)
+    on("start")
+    app("output", "dac")
+    measure("on another output", "dac", 30)
+
+
 def returning_device_is_not_loud():
     audio.start()
     sink("speaker", 30, audible=True)
@@ -645,6 +686,14 @@ def later_mute_of_the_user():
     put("speaker", 50, True)
     on("start")
     is_level("a later mute of the user stays", "speaker", 50, True)
+    put(VIRTUAL, 50, False)
+    is_level("unmuted", "speaker", 50)
+    stop("easycamilla", signal.SIGTERM)
+    put("speaker", 50, False)
+    app("list")  # any other command sees it too
+    put("speaker", 50, True)
+    on("start")
+    is_level("a later mute stays again", "speaker", 50, True)
 
 
 def surround_is_refused():
@@ -923,7 +972,7 @@ def port_was_used_before_it_closed():
 
 
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

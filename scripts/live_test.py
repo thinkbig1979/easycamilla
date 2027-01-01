@@ -32,7 +32,7 @@ def cli(*a):
 
 def call(op, **q):
     s = socket.socket(socket.AF_UNIX); s.connect(TMP + "/state/easycamilla/control.sock")
-    s.sendall(json.dumps({"op": op, **q}).encode()); r = b""
+    s.sendall(json.dumps({"op": op, "version": 2, **q}).encode()); r = b""
     while b := s.recv(65536): r += b
     return json.loads(r)
 

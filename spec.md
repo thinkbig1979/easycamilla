@@ -215,11 +215,12 @@ The previous profile stays one click away.
 ## 7. System integration
 
 - **Background process:** `easycamilla daemon` owns the audio route and CamillaDSP, so correction continues after the window closes. The window and the command line send it requests over a private socket. `easycamilla service install` starts it at login, as a systemd user service. It ends by itself when the filters are off.
-- **CamillaDSP is closed to other programs:** its WebSocket listens on `127.0.0.1`, without a password, and accepts any configuration. So every program on the computer could make the sound louder, or write a file in the user's name. Right after the app is connected, it closes the port: it borrows the listening socket of CamillaDSP, which is its own child process, and ties it to a network device that does not exist. From then on, other programs can neither control nor monitor this CamillaDSP. If another program connected before that, the engine starts again, at most three times. If our own connection is lost, the engine starts again too, because nobody can connect any more.
+- **CamillaDSP is closed to other programs:** its WebSocket listens on `127.0.0.1`, without a password, and accepts any configuration. So every program on the computer could make the sound louder, or write a file in the user's name. Right after the app is connected, it closes the port: it borrows the listening socket of CamillaDSP, which is its own child process, and ties it to a network device that does not exist. From then on, other programs can neither control nor monitor this CamillaDSP. If another program connected before that, the engine starts again, at most three times. One that resets its connection in those few milliseconds leaves no trace: a change of the sound is repaired, but a file it wrote stays. If our own connection is lost, the engine starts again too, because nobody can connect any more.
   This needs Linux 5.7 or later, and a system that lets a program look into the programs it started. Where that is impossible, the filters run, and `easycamilla doctor`, `easycamilla status` and the window say that CamillaDSP is open to other programs. Tested on Debian 13 and in containers on its kernel, not on the kernels of Ubuntu, Fedora and Arch.
+- **Versions:** a request and its answer carry the version of the protocol. After an upgrade, the background process of the old version keeps the filters on. The first request that changes something ends it, as a logout does, and the new one takes over with the filters on. Looking at the status changes nothing.
 - **Recovery:** every second the process compares CamillaDSP and the audio route with what they should be. After a crash, or a change by another program, it restarts CamillaDSP with the filters on; players are silent meanwhile. After four failures within a minute it stops, with the normal output muted.
 - **Logout:** the output is muted at the volume the user had, and unmuted once the filters run again. Until then, the window and `easycamilla status` say why there is no sound and what to do.
-- **Removal:** the deb, rpm and Arch packages turn the filters off before they are removed, for each logged-in user, and remove the start at login. The output is muted if that is louder. An upgrade changes nothing. `install.sh --remove` does the same.
+- **Removal:** the deb, rpm and Arch packages turn the filters off before they are removed, for each logged-in user, and remove the start at login. Users who are not logged in keep the start at login, which then does nothing, and an output that was muted at their logout. The output is muted if that is louder. An upgrade changes nothing. `install.sh --remove` does the same.
 - **Audio route:** player -> virtual input -> CamillaDSP -> output device. The backend is PipeWire, for which CamillaDSP publishes a build. The app creates the virtual input and links the ports itself.
 - **Playback buffer:** CamillaDSP's PipeWire backend starts with an empty buffer, so one late block causes an audible 21 ms gap. The proof measured this. Linking the output 80 ms after the input leaves a reserve; total delay is then 107 ms. `target_level` does not help, because it only steers rate adjustment.
 - **Dropouts:** the app counts "buffer empty" messages from the engine and shows them.
@@ -232,20 +233,25 @@ The previous profile stays one click away.
 
 **Nothing but a choice that the user confirmed, with the right figure, makes the sound louder or undoes a mute.** When in doubt, the sound is muted, with a message that says how to get it back.
 
-1. **A device that takes over the sound** gets the lowest volume of both, and is muted if either one is. This holds for a change of output, for turning the filters on on another device than the one that played, and for a device that was unplugged.
-2. **An automatic start** (login, a restart of PipeWire) has no such other device. The output keeps its own volume, but never above the last one it had with the filters on.
+1. **A device that takes over the sound** gets the lowest volume of both, per channel, and is muted if either one is. This holds for a change of output, for turning the filters on on another device than the one that played, and for a device that was unplugged.
+2. **An automatic start** (login, a restart of PipeWire, an output that connects later) looks at what the user hears at that moment:
+   - Music plays on another output, and the app did not mute that output itself: rule 1. A player that is paused does not count.
+   - Otherwise the chosen output keeps its own volume, but never above the last one it had with the filters on, and a mute from that time stays. So a laptop speaker that is always soft or muted does not do the same to a good DAC at each login.
+   - An output that has no last volume yet, such as one that was chosen while the filters were off, takes the lowest volume of both.
 3. **A confirmation is for one figure.** If the sound would get more than 1 dB louder than the question said, because something changed meanwhile, the app asks again.
 4. **A mute by the app** is lifted when the filters are on again. Once the user unmutes the output, a later mute is theirs and stays. The app notices this while it runs, its window is open, or a command is used.
 5. **A volume or mute that the output refuses** is tried again every second, and shown until it works.
 
-A change to a profile that is up to 3 dB louder needs no confirmation.
+6. **The volume counts once.** It is on the device. The virtual output must not apply it too, which PipeWire does by default: the sound would be softer than the app knows, and turning off louder than the question says. The app turns that off, reads it back, and does not start if it is still on.
+
+A change to a profile that is up to 3 dB louder needs no confirmation. `scripts/safety_test.sh` records the sound at 50% and 30% volume, and compares it with the figure in the question.
 
 ### Leaving the filtered route
 
 Without the filters and the app's volume, the same music can be far louder: the review measured jumps of 10 to 41 dB. So:
 
 1. **Chosen by the user:** the volume stays as it is, because it is set on the device. If sound will get louder, the app says by how much and asks for confirmation. Players return to the chosen output. That is another device only if the chosen output was not the default one at the start; then the figure includes the difference in volume, and a mute goes along.
-2. **Anything else** (engine crash, error, closed terminal, recovery): the normal output returns muted, with a message. After a restart of PipeWire, each output that becomes the default is muted as soon as it appears, until the filters are back. In the test that takes less than 0.1 s. An unmute by the user holds.
+2. **Anything else** (engine crash, error, closed terminal, recovery): the normal output returns muted, with a message. After a restart of PipeWire, each output that becomes the default is muted as soon as it appears, however long PipeWire was away, until the filters are back. The test allows 0.15 s for that. An unmute by the user holds.
 3. PipeWire ignores changes of volume and mute on a sleeping output, without an error. The app wakes the output with a moment of silence, and reads every change back. If an output cannot be muted, players stay on the silent virtual input.
    The volume itself is always on the device: the app copies it between the virtual input, which the volume keys act on, and the output.
 4. The output must be a real device with two channels. An effect such as Easy Effects as output could feed sound back into the input.
@@ -257,6 +263,7 @@ Without the filters and the app's volume, the same music can be far louder: the 
 | --- | --- |
 | Engine stopped or connection lost | Silence, then the filters come back by themselves. The status shows the last problem |
 | Output device unplugged | Say so, stay silent, resume when it returns |
+| Output not connected at login | Say so, and where the sound goes meanwhile, without the filters |
 | Another program changed the configuration, where the port could not be closed | The app owns this CamillaDSP, so it restores its own configuration and says so |
 | Clipping | Show the count |
 | Background process killed | The engine stops with it. Players stay silent until the filters start again or the normal sound is restored. The window and `easycamilla status` offer both, and the service restores by itself |

@@ -47,7 +47,7 @@ Then install the one for your system:
 
 There are arm64 packages too, but nobody has run them yet.
 
-Removing the package, or `./install.sh --remove`, turns the filters off and ends the start at login. Your output is then muted if the sound without the filters is louder: turn the volume down and unmute it. Your profiles stay in `~/.local/share/easycamilla`.
+Removing the package, or `./install.sh --remove`, turns the filters off and ends the start at login, for the users who are logged in. Your output is then muted if the sound without the filters is louder: turn the volume down and unmute it. Your profiles stay in `~/.local/share/easycamilla`.
 
 Open EasyCamilla from your menu. If you don't have CamillaDSP, it offers to download the version it was tested with (4.1.3) from the CamillaDSP releases page.
 

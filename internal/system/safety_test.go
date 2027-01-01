@@ -478,3 +478,20 @@ func TestChangeToAnOutputThatWeMuted(t *testing.T) {
 		t.Errorf("counts as ours: %v", names)
 	}
 }
+
+// The volume is on the device. If the virtual sink applies it too, the sound is
+// softer than the questions assume, and off is louder than they say.
+func TestVolumeThatCountsTwiceIsAFailure(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, false)
+	a.Change(func(f *fakeaudio.State) { f.Twice = true })
+	r, err := Prepare("", 48000, false)
+	if !contains(err, "twice") {
+		t.Errorf("got %v", err)
+		if r != nil {
+			r.lock.Close()
+		}
+	}
+	a.Expect("refused", "speaker 50%", InputSink+" gone")
+	a.ExpectDefault("refused", "speaker")
+}

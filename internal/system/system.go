@@ -60,6 +60,7 @@ type sink struct {
 	description, port string
 	channels          int // 0: not known
 	level             level
+	once              bool // its volume does not change what its monitor gives
 }
 
 // sinks lists the output devices by name.
@@ -79,7 +80,8 @@ func sinks() (map[string]sink, error) {
 		Volume      map[string]struct {
 			Value int `json:"value"`
 		} `json:"volume"`
-		ActivePort string `json:"active_port"`
+		Properties map[string]any `json:"properties"`
+		ActivePort string         `json:"active_port"`
 		Ports      []struct {
 			Name         string `json:"name"`
 			Description  string `json:"description"`
@@ -94,7 +96,8 @@ func sinks() (map[string]sink, error) {
 		if s.Description == "(null)" { // pactl 16, for a name with an accent
 			s.Description = ""
 		}
-		info := sink{index: s.Index, asleep: s.State == "SUSPENDED", hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
+		info := sink{index: s.Index, asleep: s.State == "SUSPENDED", hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description,
+			once: s.Properties["monitor.channel-volumes"] == "false"}
 		if s.ChannelMap != "" {
 			names := strings.Split(s.ChannelMap, ",")
 			info.channels = len(names)
@@ -669,12 +672,17 @@ func Prepare(output string, rate int, allowVirtual bool) (*Route, error) {
 		return fail(err)
 	}
 	// Without monitor.channel-volumes, its volume does not change the sound:
-	// SyncVolume applies it to the device.
+	// SyncVolume applies it to the device. PipeWire turns that on by default,
+	// and then the volume would count twice.
 	if _, err := run("pactl", "load-module", "module-null-sink", "sink_name="+InputSink,
 		fmt.Sprintf("rate=%d", rate), "channels=2", "channel_map=front-left,front-right",
-		`sink_properties=device.description="EasyCamilla"`); err != nil {
+		`sink_properties=device.description="EasyCamilla" monitor.channel-volumes=false`); err != nil {
 		_, e := r.Close(true, false)
 		return nil, errors.Join(err, e)
+	}
+	if !eventually(func() bool { all, err = sinks(); _, ok := all[InputSink]; return err == nil && ok }) || !all[InputSink].once {
+		_, e := r.Close(true, false)
+		return nil, errors.Join(errors.New("PipeWire would apply the volume twice, so the filters do not start"), err, e)
 	}
 	return r, nil
 }
