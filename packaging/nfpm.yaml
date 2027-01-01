@@ -16,6 +16,8 @@ description: |
   the filters at the same loudness.
   .
   EasyCamilla is an independent project. It can download CamillaDSP itself.
+scripts:
+  preremove: packaging/pre-remove.sh
 contents:
   - src: "dist/build/${ARCH}/easycamilla"
     dst: /usr/bin/easycamilla

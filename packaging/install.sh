@@ -8,8 +8,11 @@ share="${XDG_DATA_HOME:-$HOME/.local/share}"
 sizes="16 24 32 48 64 128 256"
 if [ "${1:-}" = "--remove" ]; then
 	if [ -x "$bin/easycamilla" ]; then
-		"$bin/easycamilla" service remove >/dev/null 2>&1 || true
-		"$bin/easycamilla" -y off >/dev/null || true
+		# Off, muted if that is louder, and no start at login.
+		"$bin/easycamilla" leave || {
+			echo "EasyCamilla is NOT removed, because the filters could not be turned off. Solve the problem above, then try again." >&2
+			exit 1
+		}
 	fi
 	rm -f "$bin/easycamilla" "$share/applications/easycamilla.desktop" "$share/icons/hicolor/scalable/apps/easycamilla.svg"
 	for s in $sizes; do rm -f "$share/icons/hicolor/${s}x$s/apps/easycamilla.png"; done

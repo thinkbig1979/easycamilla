@@ -19,13 +19,14 @@ const virtual = "easycamilla_input"
 
 // Sink is an output device.
 type Sink struct {
-	Index   int
-	Volume  []int
-	Mute    bool
-	Virtual bool   // not a real device
-	Map     string // channel map, default front-left,front-right
-	Stuck   bool   // refuses a new volume or mute
-	Step    int    // rounds the volume down to a multiple of this
+	Index       int
+	Volume      []int
+	Mute        bool
+	Virtual     bool // not a real device
+	Description string
+	Map         string // channel map, default front-left,front-right
+	Stuck       bool   // refuses a new volume or mute
+	Step        int    // rounds the volume down to a multiple of this
 }
 
 // State is everything the fake knows.
@@ -106,7 +107,7 @@ func fakeCommand(name string, args []string) (code int) {
 				if s.Virtual {
 					flags = nil
 				}
-				list = append(list, map[string]any{"index": s.Index, "name": n, "mute": s.Mute, "flags": flags, "channel_map": s.Map})
+				list = append(list, map[string]any{"index": s.Index, "name": n, "mute": s.Mute, "flags": flags, "channel_map": s.Map, "description": s.Description})
 			}
 			fmt.Fprint(os.Stderr, a.Noise)
 			_ = json.NewEncoder(os.Stdout).Encode(list)

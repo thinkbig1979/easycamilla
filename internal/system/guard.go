@@ -54,20 +54,36 @@ func guardDefault(seen map[int]bool) {
 	if err != nil {
 		return
 	}
+	// Both at once, and no more questions than needed: this can be heard.
+	var all map[string]sink
+	listed := make(chan error, 1)
+	go func() {
+		var err error
+		all, err = sinks()
+		listed <- err
+	}()
 	name, err := DefaultSink()
-	if err != nil || name == InputSink {
+	if err := <-listed; err != nil {
 		return
 	}
-	all, err := sinks()
 	s, ok := all[name]
-	if err != nil || !ok || seen[s.index] {
+	if err != nil || name == InputSink || !ok || seen[s.index] {
 		return
 	}
 	if ours(dir, func(names []string) ([]string, error) {
-		if active.Load() {
+		if active.Load() || s.mute {
 			return names, nil
 		}
-		return muteIn(names, name)
+		mute := func() error { return setMute(name, true) }
+		if s.asleep {
+			err = awake(name, mute)
+		} else {
+			err = mute()
+		}
+		if err != nil {
+			return names, err
+		}
+		return append(names, name), nil
 	}) == nil {
 		seen[s.index] = true
 	}
@@ -82,17 +98,20 @@ type Silence struct {
 }
 
 // FindSilence looks for a reason that the user cannot know.
-func FindSilence() (s Silence) {
+func FindSilence() (s Silence, err error) {
 	dir, err := StateDir()
 	if err != nil {
-		return s
+		return s, err
 	}
 	names := mutedByUs(dir)
 	all, err := sinks()
 	if err != nil {
-		return s
+		return s, err
 	}
-	now, _ := DefaultSink()
+	now, err := DefaultSink()
+	if err != nil {
+		return s, err
+	}
 	_, exists := all[InputSink]
 	s.Stuck = exists && now == InputSink
 	if slices.Contains(names, now) {
@@ -103,5 +122,5 @@ func FindSilence() (s Silence) {
 			s.Muted = label(all, n, info)
 		}
 	}
-	return s
+	return s, nil
 }

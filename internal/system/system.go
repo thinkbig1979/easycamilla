@@ -53,6 +53,7 @@ func DefaultSink() (string, error) { return run("pactl", "get-default-sink") }
 type sink struct {
 	index     int // another one after the device was away
 	hardware  bool
+	asleep    bool // see awake
 	connected bool // false only if the device reports that nothing is plugged in
 	mute      bool
 	// Names for people: of the device, and of its connector, such as Speaker.
@@ -69,6 +70,7 @@ func sinks() (map[string]sink, error) {
 	var list []struct {
 		Index       int      `json:"index"`
 		Name        string   `json:"name"`
+		State       string   `json:"state"`
 		Description string   `json:"description"`
 		Mute        bool     `json:"mute"`
 		Flags       []string `json:"flags"`
@@ -85,7 +87,10 @@ func sinks() (map[string]sink, error) {
 	}
 	m := map[string]sink{}
 	for _, s := range list {
-		info := sink{index: s.Index, hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
+		if s.Description == "(null)" { // pactl 16, for a name with an accent
+			s.Description = ""
+		}
+		info := sink{index: s.Index, asleep: s.State == "SUSPENDED", hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
 		if s.ChannelMap != "" {
 			info.channels = len(strings.Split(s.ChannelMap, ","))
 		}

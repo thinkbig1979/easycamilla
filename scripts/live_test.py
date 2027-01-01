@@ -6,7 +6,7 @@ own settings and library, not yours.
 Usage: scripts/live_test.py sound|recovery|window|output <Cavern export folder>
 Needs numpy, scipy, pyyaml and websockets.
 """
-import glob, hashlib, json, os, shutil, signal, socket, subprocess as sp, sys, tempfile, time
+import glob, hashlib, json, os, re, shutil, signal, socket, subprocess as sp, sys, tempfile, time
 import numpy as np, yaml
 from scipy.io import wavfile
 from scipy.signal import butter, fftconvolve, lfilter, sosfilt
@@ -160,7 +160,7 @@ def sound():
     check("both paths arrive at the same time", abs(b - a - FS) <= 10, f"{b - a - FS} samples apart")
     cli("-y", "apply", "B"); call("switch", path="BYPASSED"); t = call("set", offset=-1.0)["status"]
     check("adjusting the bypass level keeps bypass on", t["path"] == "BYPASSED" and abs(t["bypass_gain"] - b_gain + 1) < .01)
-    call("set", offset=0.0, louder=True); call("switch", path="FILTERS ON")
+    call("set", offset=0.0, confirmed={"bypass": 1.0}); call("switch", path="FILTERS ON")
 
     volume(OUT, 80, False); ok = wait(lambda: volume(VIRTUAL) == (80, False), 2); check("volume set on the device shows on the virtual output", ok, str(volume(VIRTUAL)))
     t0 = time.time(); volume(VIRTUAL, 50, False); ok = wait(lambda: volume(OUT) == (50, False), 2); check("volume keys act on the device", ok, f"{(time.time() - t0) * 1000:.0f} ms")
@@ -170,8 +170,10 @@ def sound():
     r = cli("apply", "A"); check("damaged library file is refused", r.returncode == 1 and "has changed" in r.stderr and status()["name"] == "B")
     r = cli("remove", "B"); check("the active profile cannot be removed", r.returncode == 1 and "active" in r.stderr)
 
-    r = cli("off"); check("off asks first", r.returncode == 1 and "louder" in r.stdout and running())
-    r = cli("-y", "off"); check("off restores the route, volumes stay", r.returncode == 0 and default() == RAW and volume(RAW) == (100, False) and volume(OUT) == (50, False) and VIRTUAL not in sh("pactl", "list", "short", "sinks"), str((volume(RAW), volume(OUT))))
+    # OUT is at 50%, which is -18 dB. RAW, where players go back to, is at 100%.
+    up = status()["louder"] + 18.06; r = cli("off"); asked = re.search(r"about (\d+) dB louder", r.stdout)
+    check("off asks first, for the filters and the louder output together", r.returncode == 1 and asked and abs(int(asked[1]) - up) < 1 and running(), r.stdout.strip())
+    r = cli("-y", "off"); check("confirmed: off restores the route, volumes stay", r.returncode == 0 and default() == RAW and volume(RAW) == (100, False) and volume(OUT) == (50, False) and VIRTUAL not in sh("pactl", "list", "short", "sinks"), str((volume(RAW), volume(OUT))))
     check("off stops the engine", not pids("camilladsp"))
     check("the original export is unchanged", digest() == original)
 
@@ -201,7 +203,7 @@ def output():
 
     sh("pactl", "unload-module", modules.pop(two)); wait(lambda: "waiting" in status()["state"]); volume(OUT, 100, False)
     r = cli("output", OUT); check("unplugged: choosing another output brings the sound back", r.returncode == 0 and running() and null_db(play(pink), filtered(pink)) < -120, r.stderr)
-    cli("-y", "off"); check("test tone while the filters are off", *beeps("right", OUT))
+    cli("-y", "off"); check("off stays on the chosen output", default() == OUT, default()); check("test tone while the filters are off", *beeps("right", OUT))
     r = cli("outputs"); check("the list marks the chosen output", any(l.startswith("*") for l in r.stdout.splitlines()) and VIRTUAL not in r.stdout)
 
 def window():

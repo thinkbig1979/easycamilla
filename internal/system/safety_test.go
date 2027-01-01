@@ -45,6 +45,11 @@ func TestWarningsOfPactlAreNotPartOfTheList(t *testing.T) {
 	if all, err := sinks(); err != nil || len(all) != 1 {
 		t.Errorf("got %v, %v", all, err)
 	}
+	// It also gives "(null)" for such a description.
+	a.Change(func(f *fakeaudio.State) { f.Sinks["speaker"].Description = "(null)" })
+	if list, err := Outputs(); err != nil || len(list) != 1 || list[0].Label != "speaker" {
+		t.Errorf("got %+v, %v", list, err)
+	}
 	// An error still says what pactl said, and a link that exists is fine.
 	if _, err := Muted("gone"); err == nil || !contains(err, "No such entity") {
 		t.Errorf("got %v", err)
@@ -284,21 +289,21 @@ func TestGuardMutesEachDefaultOnce(t *testing.T) {
 func TestSilenceIsExplained(t *testing.T) {
 	a := newAudio(t)
 	a.Sink("speaker", 50, true)
-	if s := FindSilence(); s != (Silence{}) {
+	if s, err := FindSilence(); err != nil || s != (Silence{}) {
 		t.Errorf("muted by the user: %+v", s)
 	}
 	a.Set("speaker", 50, false)
 	r := a.route("", false)
-	if s := FindSilence(); !s.Stuck {
+	if s, err := FindSilence(); err != nil || !s.Stuck {
 		t.Errorf("players on the virtual sink: %+v", s)
 	}
 	_, err := r.Close(true, false)
 	a.ok(err)
-	if s := FindSilence(); s.Stuck || s.Muted != "speaker" {
+	if s, err := FindSilence(); err != nil || s.Stuck || s.Muted != "speaker" {
 		t.Errorf("after logout: %+v", s)
 	}
 	a.Set("speaker", 50, false)
-	if s := FindSilence(); s != (Silence{}) {
+	if s, err := FindSilence(); err != nil || s != (Silence{}) {
 		t.Errorf("unmuted: %+v", s)
 	}
 }

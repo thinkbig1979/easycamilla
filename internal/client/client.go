@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,21 +72,25 @@ func (c *Client) Restore() (muted string, err error) { return system.Restore() }
 // starts any more. It does not start a background process for this.
 func (c *Client) Leave() (muted string, err error) {
 	r, err := daemon.Call(c.Dirs, daemon.Request{Op: "leave"})
-	for end := time.Now().Add(5 * time.Second); err == nil && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		_, err = daemon.Call(c.Dirs, daemon.Request{Op: "status"}) // until it has ended
-	}
 	if err == nil {
-		return r.Muted, errors.New("the background process does not stop")
+		for end := time.Now().Add(5 * time.Second); !errors.Is(err, daemon.ErrNotRunning); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(end) {
+				return r.Muted, errors.New("the background process does not stop")
+			}
+			_, err = daemon.Call(c.Dirs, daemon.Request{Op: "status"})
+		}
 	} else if !errors.Is(err, daemon.ErrNotRunning) {
 		return r.Muted, err
 	}
-	if muted = r.Muted; system.FindSilence().Stuck {
+	why, err := system.FindSilence()
+	if err != nil {
+		return r.Muted, err
+	}
+	// Muted now, or since the last logout.
+	if muted = cmp.Or(r.Muted, why.Muted); why.Stuck {
 		if muted, err = system.Restore(); err != nil {
 			return muted, err
 		}
-	}
-	if muted == "" {
-		muted = system.FindSilence().Muted // since the last logout
 	}
 	if c.Autostart() && c.SetAutostart(false) != nil {
 		// Without systemd, or without a session: the files are all there is.

@@ -245,10 +245,10 @@ func OfflineStatus(d Dirs) Status {
 
 // explained adds why there is no sound, if that is our doing.
 func (s Status) explained() Status {
-	switch why := system.FindSilence(); {
+	switch why, _ := system.FindSilence(); {
 	case s.State != session.Stopped:
 	case why.Stuck:
-		s.Silent, s.Fix = "There is no sound, because the background process was stopped. Turn the filters on again, or restore the normal sound: it comes back muted, because it can be much louder.", "restore"
+		s.Silent, s.Fix = "The background process was stopped. Turn the filters on again, or restore the normal sound: it comes back muted, because it can be much louder.", "restore"
 	case why.Muted != "":
 		s.Silent, s.Fix = why.Muted+" is muted for safety, because sound without the filters can be much louder. Turn the filters on again, or turn the volume down and unmute it in the sound settings.", "start"
 	}

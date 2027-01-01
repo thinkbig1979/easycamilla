@@ -37,7 +37,16 @@ step "recovers from a crash" has "FILTERS ON" easycamilla status
 step "off" easycamilla -y off
 step "route restored" has speaker pactl get-default-sink
 if pactl list short sinks | grep -q easycamilla; then echo "leftover sink: FAILED"; exit 1; fi
+step "on again" easycamilla start
+touch /tmp/ready; while [ ! -e /tmp/removed ]; do sleep .2; done
+step "removal turns the filters off" has speaker pactl get-default-sink
+step "and mutes the output" has yes pactl get-sink-mute speaker
+if pgrep -x easycamilla || pgrep -x camilladsp; then echo "still running: FAILED"; exit 1; fi
 echo "ALL OK"
 END
 command -v pgrep >/dev/null || { (apt-get -qq install -y procps || dnf -q -y install procps-ng || pacman -S --noconfirm procps-ng) >/dev/null 2>&1; }
-su tester -s /bin/sh -c "dbus-run-session -- sh /test.sh"'
+su tester -s /bin/sh -c "dbus-run-session -- sh /test.sh" & test=$!
+while [ ! -e /tmp/ready ] && kill -0 $test 2>/dev/null; do sleep .2; done
+if command -v apt-get >/dev/null; then apt-get -qq remove -y easycamilla; elif command -v dnf >/dev/null; then dnf -q -y remove easycamilla; else pacman -R --noconfirm easycamilla; fi 2>&1 | tail -8
+touch /tmp/removed
+wait $test'

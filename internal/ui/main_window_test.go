@@ -65,7 +65,7 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 		}), false, []string{"The sound is muted", "Speaker is muted for safety", "Turn on"}, "Space"},
 		"silent-killed": {change(func(s *State) {
 			s.Status = daemon.Status{Status: session.Status{State: session.Stopped}, Last: &daemon.Ref{ID: "laptop-desk", Version: 1}, Fix: "restore",
-				Silent: "There is no sound, because the background process was stopped. Turn the filters on again, or restore the normal sound: it comes back muted, because it can be much louder."}
+				Silent: "The background process was stopped. Turn the filters on again, or restore the normal sound: it comes back muted, because it can be much louder."}
 		}), false, []string{"There is no sound", "Restore"}, "Space"},
 		"volume-refused": {change(func(s *State) { s.Status.VolumeProblem = "the mute of speaker could not be changed" }), false, []string{"Speaker does not take your volume or mute", "The sound may still play"}, ""},
 		"old-version": {change(func(s *State) {
