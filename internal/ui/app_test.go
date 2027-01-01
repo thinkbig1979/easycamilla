@@ -302,6 +302,13 @@ func TestErrorsAreShown(t *testing.T) {
 	tt.DropFiles("Library", "/x/only.wav")
 	tt.Advance(time.Second)
 	sees(t, tt, "Only.wav has one channel")
+	tap(tt, "Close")
+	// The list of a folder with several corrections, a line for each.
+	f.fail = errors.New("there are 5 corrections here. Choose one file:\n- HD 600 FixedBandEQ.txt (every rate)\n- HD 600 GraphicEQ.txt (every rate)\n- HD 600 ParametricEQ.txt (every rate)\n- HD 600 minimum phase 44100Hz.wav (44.1 kHz)\n- HD 600 minimum phase 48000Hz.wav (48 kHz, the rate of your system)")
+	tt.DropFiles("Library", "/x/HD 600")
+	tt.Advance(time.Second)
+	sees(t, tt, "There are 5 corrections here", "48 kHz, the rate of your system")
+	shot(tt, "import-several")
 }
 
 func off(tt *gowakutest.Tester, label string) bool {
@@ -317,7 +324,7 @@ func TestTextFile(t *testing.T) {
 	}
 	tt := start(t, f)
 	tap(tt, "Import...")
-	if p := fmt.Sprint(tt.FileDialog().Options().Filters); !strings.Contains(p, "*.txt") || !strings.Contains(p, "*.wav") {
+	if p := fmt.Sprint(tt.FileDialog().Options().Filters); !strings.Contains(p, "*.txt") || !strings.Contains(p, "*.wav") || !strings.Contains(p, "*.irs") {
 		t.Errorf("the file dialog hides files: %s", p)
 	}
 	tt.FileDialog().Choose("/x/HD 600.txt")

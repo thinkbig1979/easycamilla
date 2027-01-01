@@ -1044,6 +1044,15 @@ def wav_filters_without_a_yml():
     check("clear names: no question", code == 0 and "1 or 2" not in out, out)
     plays("hall", -16, -26)
     check("the files of the user are as they were", before == [open(f, "rb").read() for f in (left, "/tmp/w/hall R.wav")])
+    other = "/tmp/w/[x]  a%2Fb.irs"
+    b = open(left, "rb").read()
+    open(other, "wb").write(b.replace(struct.pack("<I", 48000), struct.pack("<I", 44100), 1))
+    code, out = app("-both", "import", other, "android")
+    says("a filter for another rate: the import says so", out, "for 44.1 kHz", "runs at 48 kHz", "every rate", "Imported")
+    code, out = app("-y", "apply", "android")
+    check("and it is not applied", code == 1 and "44100 Hz" in out, out)
+    plays_on = sides("speaker")
+    check("the sound has not changed", abs(plays_on[0] + 16) < 0.3, plays_on)
     check("the library has nothing else", "none" not in app("list")[1], app("list")[1])
 
 

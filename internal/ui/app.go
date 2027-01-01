@@ -241,7 +241,7 @@ func (s *appState) apply(id string) {
 
 // pick asks for the files of a correction.
 func (s *appState) pick(then func(paths []string)) {
-	d := gowaku.FileDialog{Title: "Choose your correction", Multiple: true, Filters: []gowaku.FileFilter{{Name: "Cavern export, text file with EQ filters, or WAV filters", Patterns: []string{"*.yml", "*.yaml", "*.txt", "*.TXT", "*.wav", "*.WAV"}}}}
+	d := gowaku.FileDialog{Title: "Choose your correction", Multiple: true, Filters: []gowaku.FileFilter{{Name: "Cavern export, text file with EQ filters, or WAV filters", Patterns: []string{"*.yml", "*.yaml", "*.txt", "*.TXT", "*.wav", "*.WAV", "*.irs", "*.IRS"}}}}
 	gowaku.ShowFileDialog(s.Context(), d, func(paths []string, err error) {
 		if errors.Is(err, gowaku.ErrNoFileDialog) {
 			s.failed(errors.New("this desktop has no file dialog. Drop the files on the window instead"))

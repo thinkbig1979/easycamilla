@@ -68,6 +68,7 @@ Settings
   the .yml file of a Cavern export
   a text file with EQ filters
   a stereo WAV file with filters, or one WAV file for left and one for right
+  (the name can also end in .irs)
 
 If the names do not say which filter is for the left speaker, you are asked.
 In a script, answer before the command:
@@ -409,7 +410,10 @@ func answer(question string) string {
 // files. The rest is something else, such as a name.
 func source(args []string) (src importer.Source, rest []string) {
 	n := 1
-	isWav := func(s string) bool { return strings.HasSuffix(strings.ToLower(s), ".wav") }
+	isWav := func(s string) bool {
+		s = strings.ToLower(s)
+		return strings.HasSuffix(s, ".wav") || strings.HasSuffix(s, ".irs")
+	}
 	if len(args) > 1 && isWav(args[0]) && isWav(args[1]) {
 		n = 2
 	}
@@ -421,6 +425,9 @@ func answered(src importer.Source) (importer.Source, error) {
 	b, err := app.Open(src)
 	if err != nil {
 		return src, err
+	}
+	if s := app.RateProblem(b); s != "" {
+		fmt.Println("NOTE:", s+".")
 	}
 	for i, l := range b.Ignored {
 		if i == 0 {
@@ -485,6 +492,9 @@ func report(b *importer.Bundle) {
 	}
 	for _, l := range b.Ignored {
 		fmt.Println("  does nothing:", l)
+	}
+	if s := app.RateProblem(b); s != "" {
+		fmt.Println("  warning:", s)
 	}
 	for _, w := range p.Warnings {
 		fmt.Println("  warning:", w)

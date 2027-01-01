@@ -3,6 +3,7 @@ package importer
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -117,7 +118,7 @@ func TestOpenRefuses(t *testing.T) {
 		"one side":         {map[string][]byte{"x L.wav": ok}, nil, "", "left speaker only"},
 		"the other side":   {map[string][]byte{"x_right.wav": ok}, nil, "", "right speaker only"},
 		"a table":          {map[string][]byte{"a.csv": []byte("20\t20\n")}, []string{"a.csv"}, "", "can be a measurement"},
-		"three files":      {map[string][]byte{"a.wav": ok, "b.wav": ok, "c.wav": ok}, nil, "", "3 WAV files"},
+		"three files":      {map[string][]byte{"a.wav": ok, "b.wav": ok, "c.wav": ok}, nil, "", "3 corrections"},
 		"surround":         {map[string][]byte{"a.wav": pcm24(48000, 6, 1, 1, 1, 1, 1, 1)}, nil, "", "6 channels"},
 		"stereo and mono":  {map[string][]byte{"a.wav": pcm24(48000, 2, 1, 1), "b.wav": ok}, nil, "", "2 channels"},
 		"other rate":       {map[string][]byte{"a L.wav": ok, "a R.wav": wav(44100, 1)}, nil, "", "different sample rates"},
@@ -223,5 +224,64 @@ func TestOneFilterForBothSides(t *testing.T) {
 		if _, err := Open(Source{Paths: []string{folder(t, files)}, Both: true}); err == nil {
 			t.Errorf("%s: used for both sides", name)
 		}
+	}
+}
+
+// Impulse responses for Android have another extension, and wild names.
+func TestIrsIsWav(t *testing.T) {
+	name := "[HD 600]  a%2Fb (v1).irs"
+	dir := folder(t, map[string][]byte{name: pcm24(48000, 2, 1<<22, 1<<21)})
+	for _, paths := range [][]string{{dir}, in(dir, name)} {
+		b, err := Open(Source{Paths: paths})
+		if err != nil || b.Kind != WAV || b.Originals[0].Name != name || b.Channels[1][0].Taps[0] != .25 {
+			t.Errorf("%+v, %v", b, err)
+		}
+	}
+	dir = folder(t, map[string][]byte{"x L.IRS": wav(48000, .5), "x R.irs": wav(48000, .25), "no.irs": []byte("hello")})
+	if b, err := Open(Source{Paths: in(dir, "x R.irs", "x L.IRS")}); err != nil || b.Sides[0] != "x L.IRS" || b.Name != "x" {
+		t.Errorf("%+v, %v", b, err)
+	}
+	if _, err := Open(Source{Paths: in(dir, "no.irs")}); err == nil || !strings.Contains(err.Error(), "not a WAV") {
+		t.Error(err)
+	}
+}
+
+// A results folder of AutoEq: three texts and two WAV files for one headphone.
+func TestFolderWithSeveralCorrections(t *testing.T) {
+	eq := []byte("Preamp: -3 dB\nFilter 1: ON PK Fc 31 Hz Gain 1 dB Q 1.41\n")
+	stereo := func(rate int) []byte { return pcm24(rate, 2, 1<<22, 1<<22) }
+	results := map[string][]byte{"HD 600 ParametricEQ.txt": eq, "HD 600 FixedBandEQ.txt": eq, "HD 600 GraphicEQ.txt": []byte("GraphicEQ: 20 0; 100 1"),
+		"HD 600 minimum phase 44100Hz.wav": stereo(44100), "HD 600 minimum phase 48000Hz.wav": stereo(48000), "README.md": []byte("x"), "HD 600.csv": []byte("frequency,raw"), "notes.txt": []byte("x")}
+	for rate, fits := range map[int]string{48000: "48000Hz.wav (48 kHz, the rate of your system)", 44100: "44100Hz.wav (44.1 kHz, the rate of your system)", 0: "48000Hz.wav (48 kHz)"} {
+		_, err := Open(Source{Paths: []string{folder(t, results)}, Rate: rate})
+		if err == nil {
+			t.Fatal("chooses by itself")
+		}
+		for _, want := range []string{"5 corrections", "Choose one", "HD 600 ParametricEQ.txt (every rate)", "HD 600 FixedBandEQ.txt (every rate)", "HD 600 GraphicEQ.txt (every rate)", "HD 600 minimum phase 44100Hz.wav (44.1 kHz", fits} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%d: %q does not say %q", rate, err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "notes") || strings.Contains(err.Error(), "csv") || rate == 0 && strings.Contains(err.Error(), "your system") {
+			t.Errorf("%d: says too much: %q", rate, err)
+		}
+	}
+	// Two stereo files are two corrections, not a left and a right one.
+	two := folder(t, map[string][]byte{"a 44100Hz.wav": stereo(44100), "a 48000Hz.wav": stereo(48000)})
+	for _, paths := range [][]string{{two}, in(two, "a 44100Hz.wav", "a 48000Hz.wav")} {
+		if _, err := Open(Source{Paths: paths, Rate: 48000}); err == nil || !strings.Contains(err.Error(), "2 corrections") {
+			t.Error(err)
+		}
+	}
+	// One text and a WAV file that it does not use.
+	if _, err := Open(Source{Paths: []string{folder(t, map[string][]byte{"eq.txt": eq, "x.wav": stereo(48000)})}}); err == nil || !strings.Contains(err.Error(), "2 corrections") {
+		t.Error(err)
+	}
+	many := map[string][]byte{}
+	for i := range 500 {
+		many[fmt.Sprintf("%d.wav", i)] = stereo(48000)
+	}
+	if _, err := Open(Source{Paths: []string{folder(t, many)}}); err == nil || !strings.Contains(err.Error(), "500 corrections") || len(err.Error()) > 1000 {
+		t.Error(err)
 	}
 }

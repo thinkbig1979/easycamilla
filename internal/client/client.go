@@ -184,18 +184,28 @@ func (c *Client) Check(src importer.Source) (Preview, error) {
 	if len(p.Channels) != 2 {
 		v.Warnings = append(v.Warnings, "Only stereo can be used for now")
 	}
-	if rate, err := system.GraphRate(); err == nil && rate != p.Rate {
-		v.Warnings = append(v.Warnings, wrongRate(p.Kind, float64(rate)/1000))
+	if s := c.RateProblem(p); s != "" {
+		v.Warnings = append(v.Warnings, s)
 	}
 	return v, nil
 }
 
-func wrongRate(k importer.Kind, khz float64) string {
-	from := ""
-	if k == importer.Cavern {
-		from = " from Cavern"
+// RateProblem tells that a correction cannot be applied now, because it is for
+// another sample rate than that of the audio system. Empty: no problem.
+func (c *Client) RateProblem(b *importer.Bundle) string {
+	rate, err := system.GraphRate()
+	if err != nil || rate == b.Rate || b.AnyRate {
+		return ""
 	}
-	return fmt.Sprintf("Your audio system runs at %g kHz. Export at that rate%s to use these filters", khz, from)
+	own, want := float64(b.Rate)/1000, float64(rate)/1000
+	s := fmt.Sprintf("These filters are for %g kHz, and your audio system runs at %g kHz, so they cannot be applied. ", own, want)
+	switch b.Kind {
+	case importer.Cavern:
+		return s + fmt.Sprintf("Export them from Cavern at %g kHz", want)
+	case importer.Text:
+		return s + fmt.Sprintf("The WAV files that the text file uses must be for %g kHz", want)
+	}
+	return s + fmt.Sprintf("Export them at %g kHz. Or look for the same correction as a text file with EQ filters: that works at every rate", want)
 }
 
 // sides tells which files each speaker gets.

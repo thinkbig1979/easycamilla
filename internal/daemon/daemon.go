@@ -413,7 +413,8 @@ func Run(ctx context.Context, dirs Dirs) error {
 
 // start makes one attempt to start the last profile, if that is wanted. After
 // login it can take a while before the audio system is ready. Another failure
-// than that is tried again for a while, and then reported.
+// than that is tried again for a while, and then reported. d.mu is held, but not
+// while the profile loads.
 func (d *daemon) start() {
 	if d.starting.IsZero() {
 		return
@@ -431,7 +432,17 @@ func (d *daemon) start() {
 			d.starting = time.Now()
 			return
 		}
-		_, err := d.apply(*d.saved.Active, nil, true)
+		// As in applyAside: requests are answered while it loads, and win.
+		wish, ref, rate := d.wishes, *d.saved.Active, d.rate()
+		d.mu.Unlock()
+		next, err := load(d.lib, ref, rate)
+		d.mu.Lock()
+		if d.wishes != wish || d.sess != nil || d.starting.IsZero() {
+			return // the next round looks again, if it is still wanted
+		}
+		if err == nil {
+			_, err = d.use(next, nil, true)
+		}
 		if errors.Is(err, system.ErrNoOutput) {
 			d.saved.Problem = err.Error()
 			return
@@ -620,14 +631,6 @@ func (d *daemon) applyAside(ref Ref, confirmed *Louder) (Response, error) {
 		return Response{}, errors.New("this was not applied, because something else was asked meanwhile")
 	}
 	return d.use(next, confirmed, false)
-}
-
-func (d *daemon) apply(ref Ref, confirmed *Louder, auto bool) (Response, error) {
-	next, err := load(d.lib, ref, d.rate())
-	if err != nil {
-		return Response{}, err
-	}
-	return d.use(next, confirmed, auto)
 }
 
 // use turns on the filters of a loaded profile.

@@ -1,6 +1,9 @@
 package importer
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -76,7 +79,7 @@ const (
 
 // Open reads and checks a correction. It changes nothing.
 func Open(src Source) (*Bundle, error) {
-	kind, files, name, err := choose(src.Paths)
+	kind, files, name, err := choose(src.Paths, src.Rate)
 	if err != nil {
 		return nil, err
 	}
@@ -104,8 +107,10 @@ func isType(path string, types ...string) bool {
 	return slices.Contains(types, strings.ToLower(filepath.Ext(path)))
 }
 
-func isYml(path string) bool  { return isType(path, ".yml", ".yaml") }
-func isWav(path string) bool  { return isType(path, ".wav") }
+func isYml(path string) bool { return isType(path, ".yml", ".yaml") }
+
+// An .irs file, for convolvers on Android, is a WAV file with another name.
+func isWav(path string) bool  { return isType(path, ".wav", ".irs") }
 func isText(path string) bool { return isType(path, ".txt") }
 
 func stem(path string) string {
@@ -113,8 +118,9 @@ func stem(path string) string {
 }
 
 // choose finds out what to import, and a name for the profile. For a Cavern
-// export, the only file can be its folder.
-func choose(paths []string) (kind Kind, files []string, name string, err error) {
+// export, the only file can be its folder. rate is for the message if there are
+// several corrections.
+func choose(paths []string, rate int) (kind Kind, files []string, name string, err error) {
 	if len(paths) == 0 {
 		return "", nil, "", errors.New("no file was given")
 	}
@@ -157,22 +163,25 @@ func choose(paths []string) (kind Kind, files []string, name string, err error) 
 	// So does a text file with filters. Another text file can be a readme.
 	wavs, texts := only(files, isWav), only(files, isText)
 	if len(files) > 1 || whole != "" {
-		if texts, err = withFilters(texts, len(wavs) > 0); err != nil {
-			return "", nil, "", err
-		}
+		texts = withFilters(texts, len(wavs) > 0)
 	}
-	if len(texts) > 0 {
+	if len(texts) > 1 {
+		return "", nil, "", several(append(texts, wavs...), rate)
+	} else if len(texts) == 1 {
 		if name = folder; whole == "" {
 			name = stem(texts[0])
-			texts = append(texts, wavs...) // openText must use them all
 		}
-		return Text, texts, name, nil
+		return Text, append(texts, wavs...), name, nil // openTextFile wants to use them all
 	}
 	if len(wavs) == 0 {
 		return "", nil, "", fmt.Errorf("there is no correction in %s: no .yml file from Cavern, no text file with EQ filters, and no WAV files", folder)
 	}
+	// Two files with one channel are one correction. Two stereo files are two.
+	if len(wavs) > 2 || len(wavs) == 2 && header(wavs[0]).channels == 2 && header(wavs[1]).channels == 2 {
+		return "", nil, "", several(wavs, rate)
+	}
 	if whole != "" {
-		return WAV, wavs, folder, tooMany(wavs)
+		return WAV, wavs, folder, nil
 	} else if len(wavs) == 1 {
 		return WAV, wavs, stem(wavs[0]), nil
 	}
@@ -180,7 +189,7 @@ func choose(paths []string) (kind Kind, files []string, name string, err error) 
 	if other, _ := cutSide(stem(wavs[1])); name == "" || name != other {
 		name = folder
 	}
-	return WAV, wavs, name, tooMany(wavs)
+	return WAV, wavs, name, nil
 }
 
 func only(files []string, is func(string) bool) (list []string) {
@@ -203,9 +212,9 @@ func inFolder(dir string) (files []string, err error) {
 	return files, err
 }
 
-// withFilters finds the one text file with EQ filters. Files in which all of
-// them are switched off count only if there is nothing else.
-func withFilters(texts []string, wavs bool) ([]string, error) {
+// withFilters finds the text files with EQ filters. Files in which all of them
+// are switched off count only if there is nothing else.
+func withFilters(texts []string, wavs bool) []string {
 	var on, off []string
 	for _, p := range texts {
 		raw, err := readFile(p, maxTextBytes)
@@ -223,23 +232,64 @@ func withFilters(texts []string, wavs bool) ([]string, error) {
 		}
 	}
 	if len(on) == 0 && !wavs {
-		on = off
+		return off
 	}
-	if len(on) > 1 {
-		var names []string
-		for _, p := range on {
-			names = append(names, filepath.Base(p))
-		}
-		return nil, fmt.Errorf("found %d text files with EQ filters. Choose the one you want: %s", len(on), strings.Join(names, ", "))
-	}
-	return on, nil
+	return on
 }
 
-func tooMany(wavs []string) error {
-	if len(wavs) > 2 {
-		return fmt.Errorf("found %d WAV files. Choose one stereo file, or one file for the left and one for the right speaker", len(wavs))
+// several is the error for more than one correction. It names them, with what
+// helps to choose: the sample rates. rate is that of the system, zero: unknown.
+func several(files []string, rate int) error {
+	const show = 8
+	var list strings.Builder
+	mono := 0
+	for i, p := range files {
+		if i == show {
+			fmt.Fprintf(&list, "\n- and %d more", len(files)-show)
+			break
+		}
+		note := ""
+		if isText(p) {
+			if raw, err := readFile(p, maxTextBytes); err == nil && !bytes.Contains(raw, []byte("Convolution:")) {
+				note = " (every rate)"
+			}
+		} else if h := header(p); h.rate > 0 {
+			if h.channels == 1 {
+				mono++
+			}
+			if note = fmt.Sprintf(" (%g kHz)", float64(h.rate)/1000); h.rate == rate {
+				note = fmt.Sprintf(" (%g kHz, the rate of your system)", float64(h.rate)/1000)
+			}
+		}
+		list.WriteString("\n- " + clean(filepath.Base(p)) + note)
 	}
-	return nil
+	pair := ""
+	if mono > 1 {
+		pair = ", or the files for left and right together"
+	}
+	return fmt.Errorf("there are %d corrections here. Choose one file%s:%s", len(files), pair, &list)
+}
+
+type wavHeader struct{ rate, channels int }
+
+// header reads the format of a WAV file, without its samples. Zero: not found.
+func header(path string) (h wavHeader) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return h
+	}
+	defer f.Close()
+	b := make([]byte, 4096) // the format comes before the samples
+	n, _ := io.ReadFull(f, b)
+	le := binary.LittleEndian
+	for p := 12; p+24 <= n; {
+		size := int(le.Uint32(b[p+4:]))
+		if string(b[p:p+4]) == "fmt " {
+			return wavHeader{int(le.Uint32(b[p+12:])), int(le.Uint16(b[p+10:]))}
+		}
+		p += 8 + size + size&1
+	}
+	return h
 }
 
 var sideNames = map[string]int{"l": 0, "fl": 0, "left": 0, "r": 1, "fr": 1, "right": 1}
@@ -332,16 +382,13 @@ func openTextFile(path string, wavs []string, rate int) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rate == 0 {
-		rate = 48000
-	}
-	b, err := openText(filepath.Dir(path), filepath.Base(path), raw, rate)
+	b, err := openText(filepath.Dir(path), filepath.Base(path), raw, cmp.Or(rate, 48000))
 	if err != nil {
 		return nil, err
 	}
 	for _, w := range wavs {
 		if !slices.ContainsFunc(b.Originals, func(o Original) bool { return filepath.Base(o.Name) == filepath.Base(w) }) {
-			return nil, fmt.Errorf("%s does not use %s. Choose one of the two", filepath.Base(path), filepath.Base(w))
+			return nil, several(append([]string{path}, wavs...), rate)
 		}
 	}
 	return b, nil

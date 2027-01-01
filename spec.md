@@ -125,9 +125,10 @@ One window, no navigation. Secondary functions open as dialogs.
 | Cavern CamillaDSP export (`.yml` + WAV) | Main route | 1 |
 | One stereo WAV file, or two mono files with the same rate | Left and right from the last word of the names (L, R, FL, FR, left, right, in any case). Channel 1 of a stereo file is left. Not clear: ask | 2 |
 | One mono WAV file | Ask if it is for both sides. Refused if its name says one side | 2 |
+| `.irs` file, for convolvers on Android | The same as `.wav`: it is a WAV file with another name | 2 |
 | Text file with EQ filters (`.txt`) | Converted to one FIR per side, see 4.4 | 2 |
 
-In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. Then comes a text file with at least one command, and then WAV files. More than one candidate is refused, with the request to choose the files themselves. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
+In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. Then comes a text file with at least one command, and then WAV files. If a folder or a drop holds more than one correction, such as the results of AutoEq for one headphone, the app does not choose. It lists them, with the sample rate of each WAV file and which one fits the system, and asks for one of them. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
 
 If a file contains anything the app cannot carry over exactly, the import stops and names it. Nothing is dropped silently.
 
@@ -147,7 +148,7 @@ Corrections other than a Cavern export are stored twice: the files of the user, 
 | All referenced files exist and are readable | Block |
 | WAV has samples, all finite, not all zero | Block |
 | WAV without `.yml`: at most 64 MB, 262,144 samples per channel, 8 to 768 kHz, and a sum of the samples between -100 and +100 dB | Block |
-| WAV sample rate equals the engine rate | Block |
+| WAV sample rate equals the engine rate | The import says so, and applying is blocked |
 | Channel count and indexes fit the system | Block |
 | Labels agree with indexes (FL = 0, FR = 1) | Block |
 | Every output channel has a filter | Warn |
@@ -177,7 +178,7 @@ The notation is that of Equalizer APO, which other programs write too. Our reade
 
 **Curves.** All curves of a side become one minimum-phase FIR, so without extra delay. A curve has corners, which no FIR follows exactly. The app takes the shortest of four lengths, 0.7 to 5.5 s, that stays within 0.1 dB of the curve from 10 Hz to 20 kHz, as far as the curve is not more than 60 dB below its top. It accepts up to 1 dB with the longest one, and refuses a curve that is steeper. Equalizer APO uses 16,384 samples and fades them out, which smooths steep curves in the bass. Calculated with that length and fade, the curve of a real export is 1.4 dB off between 20 and 50 Hz. Ours is 0.08 dB off. So the bass can differ a little from that program.
 
-**Sample rate.** A text file without `Convolution` works at every rate. The import makes the FIRs for the rate of the audio system. If that is another one later, the library makes them when the filters are turned on, and stores them next to the first ones, or changes nothing if that fails. The background process answers other requests meanwhile, and a later "off" wins.
+**Sample rate.** A text file without `Convolution` works at every rate. The import makes the FIRs for the rate of the audio system. If that is another one later, the library makes them when the filters are turned on, and stores them next to the first ones, or changes nothing if that fails. The background process answers other requests meanwhile, also at an automatic start, and a later "off" wins.
 
 **Accuracy**, against scipy at 44.1, 48, 96 and 192 kHz: -110 dB or better for each type of filter, relative to its highest gain. The filters of CamillaDSP itself differ by -110 dB or less. Curves: 0.1 dB, and the same phase as an independent calculation with 4 million points.
 
@@ -384,7 +385,7 @@ Still an assumption: filters keep working after the window closes.
 | People who tune | Two versions of their own correction |
 
 ### Step 1: import corrections from any software
-Built, see 4.1 and 4.4. Still to come: a test file from Room EQ Wizard itself, and WAV filters at another rate than the audio system.
+Built, see 4.1 and 4.4. Still to come: a test file from Room EQ Wizard itself, and the conversion of WAV filters to the rate of the audio system. Until then, the import says for which rate they are, and that a text file works at every rate.
 
 Serves the first three groups.
 

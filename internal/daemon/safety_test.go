@@ -67,6 +67,21 @@ func newDaemon(t *testing.T) *daemon {
 	return d
 }
 
+// apply loads and uses a profile at once.
+func (d *daemon) apply(ref Ref, confirmed *Louder, auto bool) (Response, error) {
+	next, err := load(d.lib, ref, d.rate())
+	if err != nil {
+		return Response{}, err
+	}
+	return d.use(next, confirmed, auto)
+}
+
+func (d *daemon) startOnce() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.start()
+}
+
 func TestTurningMatchingOffAsksWhileTheFiltersAreOff(t *testing.T) {
 	fakeaudio.New(t)
 	d := newDaemon(t)
@@ -147,7 +162,7 @@ func TestWaitingForTheOutput(t *testing.T) {
 	if err := os.Rename(d.dirs.Profiles()+"/soft/v1", d.dirs.Profiles()+"/soft/away"); err != nil {
 		t.Fatal(err)
 	}
-	d.start()
+	d.startOnce()
 	s := d.status()
 	if s.State != session.Waiting || !strings.Contains(s.Problem, "not connected") {
 		t.Errorf("%+v", s)
@@ -190,7 +205,7 @@ func TestStartGoesOnUntilTheSoundSystemIsBack(t *testing.T) {
 	d.saved.Active, d.starting, d.guard = &Ref{"soft", 1}, time.Now().Add(-time.Hour), system.StartGuard()
 	defer d.settled()
 	a.Change(func(f *fakeaudio.State) { f.Away = true })
-	d.start()
+	d.startOnce()
 	if d.starting.IsZero() || d.guard == nil || !strings.Contains(d.status().Problem, "PipeWire") {
 		t.Fatalf("gave up: %+v", d.status())
 	}
@@ -202,7 +217,7 @@ func TestStartGoesOnUntilTheSoundSystemIsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond) // the guard
-	d.start()
+	d.startOnce()
 	if !d.starting.IsZero() || d.guard != nil || d.status().Problem == "" {
 		t.Errorf("tries without end: %+v", d.status())
 	}
@@ -311,12 +326,13 @@ func request(t *testing.T, d *daemon, q Request) <-chan Response {
 	return answer
 }
 
-// Making the filters for a new sample rate takes time. Meanwhile the daemon
-// answers, and "off" wins from an apply that was asked before it.
-func TestTheDaemonAnswersWhileFiltersAreMade(t *testing.T) {
+// slowProfile is a daemon whose profile eq needs filters for a new sample rate.
+// Another process has the library, so making them waits until release.
+func slowProfile(t *testing.T) (d *daemon, release func()) {
+	t.Helper()
 	a := fakeaudio.New(t)
 	a.Sink("speaker", 50, false)
-	d := newDaemon(t)
+	d = newDaemon(t)
 	path := filepath.Join(t.TempDir(), "eq.txt")
 	if err := os.WriteFile(path, []byte("Filter: ON PK Fc 50 Hz Gain -6 dB Q 3\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -330,10 +346,17 @@ func TestTheDaemonAnswersWhileFiltersAreMade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	t.Cleanup(func() { lock.Close() })
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
+	return d, func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }
+}
+
+// Making the filters for a new sample rate takes time. Meanwhile the daemon
+// answers, and "off" wins from an apply that was asked before it.
+func TestTheDaemonAnswersWhileFiltersAreMade(t *testing.T) {
+	d, release := slowProfile(t)
 	apply := request(t, d, Request{Op: "apply", Profile: Ref{ID: "eq"}})
 	select {
 	case r := <-apply:
@@ -350,7 +373,7 @@ func TestTheDaemonAnswersWhileFiltersAreMade(t *testing.T) {
 			t.Fatalf("%s waits", op)
 		}
 	}
-	_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	release()
 	if r := <-apply; !strings.Contains(r.Error, "meanwhile") {
 		t.Errorf("the filters were turned off later, and the apply goes on: %q", r.Error)
 	}
@@ -360,5 +383,37 @@ func TestTheDaemonAnswersWhileFiltersAreMade(t *testing.T) {
 	}
 	if e, err := d.lib.Find("eq"); err != nil || e.Versions[0].Rates[96000] == "" {
 		t.Error(e, err)
+	}
+}
+
+// The same for an automatic start: the window can look, and turn it off.
+func TestTheDaemonAnswersDuringAnAutomaticStart(t *testing.T) {
+	d, release := slowProfile(t)
+	d.saved.Active, d.starting = &Ref{"eq", 1}, time.Now()
+	started := make(chan struct{})
+	go func() {
+		d.startOnce()
+		close(started)
+	}()
+	select {
+	case <-started:
+		t.Fatal("control: the start does not wait")
+	case <-time.After(300 * time.Millisecond):
+	}
+	for _, op := range []string{"status", "off"} {
+		select {
+		case r := <-request(t, d, Request{Op: op}):
+			if r.Error != "" || op == "status" && r.Status.State != session.Waiting {
+				t.Errorf("%s: %+v", op, r)
+			}
+		case <-time.After(20 * time.Second): // it would wait for ever
+			release()
+			t.Fatalf("%s waits", op)
+		}
+	}
+	release()
+	<-started
+	if s := d.status(); s.State != session.Stopped || s.Problem != "" || !d.saved.Off {
+		t.Errorf("turned off, and the start goes on: %+v", s)
 	}
 }
