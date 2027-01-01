@@ -8,7 +8,7 @@ You measured your room with [Cavern QuickEQ](https://github.com/VoidXH/Cavern) a
 
 Both sides of the comparison play equally loud. Correction filters usually make the sound softer, and the louder version tends to win a listening test even when it isn't better.
 
-The filters work on everything your computer plays, and they stay on when you close the window. Your volume keys keep working. If turning something off would make the sound much louder, EasyCamilla asks first.
+The filters work on everything your computer plays, and they stay on when you close the window. Your volume keys keep working. If a choice of yours would make the sound much louder, EasyCamilla says by how much and asks first.
 
 > **AI disclosure.** Claude Code, Anthropic's AI coding assistant, wrote most of this project. A person directed the work, made the design decisions and listened to the result on one laptop. The code has unit tests and live audio tests, but it is young. Keep the volume low the first time.
 
@@ -16,7 +16,7 @@ EasyCamilla is an independent project. It is not part of Cavern or CamillaDSP.
 
 ## What it can't do
 
-- It plays stereo only. Surround exports are refused.
+- It plays stereo only. Surround exports are refused, and so are outputs with more than two channels: choose a stereo profile for those in your sound settings.
 - It reads one thing: the export that Cavern QuickEQ makes for CamillaDSP.
 - The filters must have the sample rate of your audio system, usually 48 kHz. Set that in Cavern before you export.
 - It doesn't measure rooms or edit filters. Cavern does the first, and [CamillaGUI](https://github.com/HEnquist/camillagui-backend) is the tool for the second.
@@ -46,6 +46,8 @@ Then install the one for your system:
 
 There are arm64 packages too, but nobody has run them yet.
 
+Removing the package, or `./install.sh --remove`, turns the filters off and ends the start at login. Your output is then muted if the sound without the filters is louder: turn the volume down and unmute it. Your profiles stay in `~/.local/share/easycamilla`.
+
 Open EasyCamilla from your menu. If you don't have CamillaDSP, it offers to download the version it was tested with (4.1.3) from the CamillaDSP releases page.
 
 ## Use
@@ -54,7 +56,7 @@ Open EasyCamilla from your menu. If you don't have CamillaDSP, it offers to down
 2. Drop that folder on the window, or press Ctrl+O and choose the `.yml` file. EasyCamilla keeps its own copy.
 3. Choose "Import and apply", and play some music.
 
-Before you judge anything, click "Change" next to the output name and play the two test beeps. If left and right are swapped, each speaker gets the other one's filter. The same dialog lets you move the sound to another device while the music plays. That never makes it louder: a device that is set higher is turned down first.
+Before you judge anything, click "Change" next to the output name and play the two test beeps. If left and right are swapped, each speaker gets the other one's filter. The same dialog lets you move the sound to another device while the music plays. That never makes it louder: a device that is set higher is turned down first, and a mute stays.
 
 Space switches between the filters and the original sound. F1 shows the other keys. To have your last profile come on when you log in, open Setup at the bottom of the window.
 
@@ -62,9 +64,9 @@ Everything also works from a terminal: see `easycamilla help`. `easycamilla togg
 
 ## No sound?
 
-EasyCamilla mutes your normal output when something goes wrong, because the unfiltered sound can be a lot louder. Turn the volume down, then unmute it in your sound settings.
+EasyCamilla mutes your normal output when something goes wrong, and when you log out with the filters on, because the unfiltered sound can be a lot louder. Open the window: it says what happened, with a button to solve it. Or turn the volume down, then unmute the output in your sound settings.
 
-If that doesn't help, `easycamilla restore` puts your original output back, and `easycamilla doctor` checks whether your computer has everything it needs.
+In a terminal, `easycamilla status` says the same. `easycamilla restore` puts your normal output back after a crash, muted, and `easycamilla doctor` checks whether your computer has everything it needs.
 
 ## Development
 
@@ -72,6 +74,8 @@ If that doesn't help, `easycamilla restore` puts your original output back, and 
 go build -o bin/easycamilla ./cmd/easycamilla
 go test ./...
 ```
+
+`scripts/safety_test.sh` checks that nothing gets louder or is unmuted without your choice. It runs the real app in Docker, with a PipeWire of its own, and takes about a minute.
 
 The live tests run the real app on virtual outputs, so you hear nothing. They do move your default output for about a minute, and refuse to start while something is playing. They need a Cavern export, and Python with numpy, scipy, PyYAML and websockets:
 

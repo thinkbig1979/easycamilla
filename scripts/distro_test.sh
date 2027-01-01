@@ -47,6 +47,6 @@ END
 command -v pgrep >/dev/null || { (apt-get -qq install -y procps || dnf -q -y install procps-ng || pacman -S --noconfirm procps-ng) >/dev/null 2>&1; }
 su tester -s /bin/sh -c "dbus-run-session -- sh /test.sh" & test=$!
 while [ ! -e /tmp/ready ] && kill -0 $test 2>/dev/null; do sleep .2; done
-if command -v apt-get >/dev/null; then apt-get -qq remove -y easycamilla; elif command -v dnf >/dev/null; then dnf -q -y remove easycamilla; else pacman -R --noconfirm easycamilla; fi 2>&1 | tail -8
+if command -v apt-get >/dev/null; then apt-get -qq remove -y easycamilla; elif command -v dnf >/dev/null; then dnf -q -y remove --setopt=clean_requirements_on_remove=False easycamilla; else pacman -R --noconfirm easycamilla; fi 2>&1 | tail -8
 touch /tmp/removed
 wait $test'

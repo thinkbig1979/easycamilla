@@ -39,7 +39,7 @@ Anyone with a recent Linux desktop, not one particular computer. So:
 
 ## 2. What Cavern exports
 
-Based on the "Camilla laptop desk" export of 2027-01-01 and Cavern's exporter source.
+Based on the "Camilla laptop desk" export and Cavern's exporter source. The figures are those of the files of 2027-01-01, 16:15.
 
 | File | Content |
 | --- | --- |
@@ -55,8 +55,8 @@ The app fixes both in its own generated configuration and never changes the expo
 
 Other facts that shape the design:
 
-- **The filters lower the level.** Loudness-weighted gain is -11.1 dB (FL) and -9.4 dB (FR), -10.2 dB combined. An unmatched bypass would be about 10 dB louder.
-- **No frequency is boosted above 0 dB.** The highest gain is -4.5 dB (FL) and -1.6 dB (FR).
+- **The filters lower the level.** Loudness-weighted gain is -6.6 dB (FL) and -5.5 dB (FR), -6.0 dB combined. An unmatched bypass would be 6 dB louder.
+- **Some frequencies are boosted.** The highest gain is +4.5 dB (FL, at 44 Hz) and +0.5 dB (FR, at 161 Hz). The app lowers both paths by 4.5 dB, so without the filters the sound is about 10 dB louder.
 - **CamillaDSP does not compare the WAV sample rate with the engine rate.** A mismatch would shift the correction to the wrong frequencies without an error.
 - Cavern's export for CamillaDSP contains FIR filters only.
 - Cavern may add a `Delay` filter, in samples, for a channel.
@@ -75,7 +75,7 @@ One window, no navigation. Secondary functions open as dialogs.
 |        +--------------------+--------------------+         |
 |                     Space to switch                        |
 |                                                            |
-|  [x] Match loudness  (bypass -10.2 dB)     Clipping: none  |
+|  [x] Match loudness  (bypass -6.0 dB)      Clipping: none  |
 |------------------------------------------------------------|
 |  Library                                       [Import...] |
 |   > Laptop desk       FIR  2 ch  48 kHz        Active      |
@@ -85,25 +85,24 @@ One window, no navigation. Secondary functions open as dialogs.
 
 ### Main control
 - Two large segments, **Filters on** and **Bypassed**. The active one is filled, so the state reads at a glance.
-- Space switches. An optional global shortcut switches while the player has focus, where the desktop supports it.
-- The control shows the state read back from the engine. While unconfirmed it shows "Switching"; if the engine is unreachable it shows "Unknown".
+- Space switches. `easycamilla toggle` does the same, for a shortcut of the desktop.
+- The control shows the state read back from the engine.
 
 ### Cues on screen
 - A bar at the bottom shows the keys that work at that moment. A key that does nothing is not shown.
 - F1 shows all keys and a few tips.
-- Every state that needs the user has a notice with what is wrong and what to do: output muted, output unplugged, another output selected, filters stopped, empty library.
+- Every state that needs the user has a notice with what is wrong and what to do: output muted, output unplugged, another output selected, filters stopped, no sound after a logout or a crash, empty library. The terminal gives the same text.
 - Closing says that the filters stay on. "Turn off" is always visible while they run.
 - After a mouse click, Space still switches. Only after Tab does it press the focused button.
 - The `listen` screen in the terminal follows the same rules.
 
 ### Import
-- Drop a `.yml`, a `.txt`, the WAV files or the whole folder anywhere on the window, or use **Import**.
+- Drop the `.yml` file or the whole folder anywhere on the window, or use **Import**.
 - One dialog shows the name (default: folder name), the channel mapping, and the check results in plain words. Its buttons are **Import and apply**, **Import only** and **Cancel**.
-- An optional watched folder offers each new Cavern export. It never applies one by itself.
 
 ### Library
 - Each row offers Apply, Rename, Re-import and Remove. Remove asks first.
-- Re-importing keeps the previous version, so you can return to it.
+- Re-importing keeps the previous version, so you can return to it. The row of the active profile shows the version that plays.
 
 ### First-run setup
 - At every start the app checks the computer, the same checks as `easycamilla doctor`. If something is missing, a notice leads to the setup dialog, which says how to solve it. "Setup" at the bottom opens it any time.
@@ -111,9 +110,9 @@ One window, no navigation. Secondary functions open as dialogs.
 - The output is the default output at the first start. "Change" next to its name opens the output dialog.
 
 ### Output dialog
-- Lists the connected devices by the name on their connector, such as Speaker. Devices without a left and right channel are shown but cannot be chosen.
+- Lists the connected devices by the name on their connector, such as Speaker. Devices without a left and right channel, or with more than two channels, are shown but cannot be chosen.
 - Choosing a device works while music plays, and while the old one is unplugged. Players are silent for about 0.3 s. If the new device does not work, the old one is used again.
-- A change never makes the sound louder: the new device gets its own volume or the current one, whichever is lower.
+- A change never makes the sound louder: the new device gets its own volume or the current one, whichever is lower, and a mute stays.
 - Two test buttons: one beep on the left, two on the right, at -26 dBFS. They go through the filters if those are on.
 
 ## 4. Import
@@ -139,9 +138,9 @@ If a file contains anything the app cannot carry over exactly, the import stops 
 | --- | --- |
 | All referenced files exist and are readable | Block |
 | WAV has samples, all finite, not all zero | Block |
-| WAV sample rate equals the engine rate | Block, offer to change the engine rate if the device supports it |
+| WAV sample rate equals the engine rate | Block |
 | Channel count and indexes fit the system | Block |
-| Labels agree with indexes (FL = 0, FR = 1) | Ask for confirmation |
+| Labels agree with indexes (FL = 0, FR = 1) | Block |
 | Every output channel has a filter | Warn |
 | Highest gain at any frequency is 0 dB or lower | Add the needed attenuation to both paths, and say so |
 | CamillaDSP accepts the generated configuration (`ValidateConfig`) | Block, show the engine's message |
@@ -189,10 +188,10 @@ Aux1 and Aux2 are reserved for the app. The main volume stays yours; the app cha
 
 ### 5.4 Loudness matching
 - On by default, because the louder option tends to sound better regardless of quality.
-- The app calculates the trim from the filters: gain over 20 Hz to 20 kHz on a pink spectrum with K-weighting, as power averaged over the channels. For the laptop desk export it is -10.2 dB.
+- The app calculates the trim from the filters: gain over 20 Hz to 20 kHz on a pink spectrum with K-weighting, as power averaged over the channels. For the laptop desk export of 2027-01-01, 16:15, it is -6.0 dB.
 - The same trim applies to every channel. Level differences between channels are part of the correction.
 - A manual offset of up to 6 dB either way is available. An offset that raises the bypass level asks for confirmation. Bypass is never louder than the original sound.
-- Turning matching off shows the expected jump ("bypass will be 10.2 dB louder") and asks for confirmation.
+- Turning matching off shows the expected jump ("Bypass will be 6.0 dB louder") and asks for confirmation, also while the filters are off. A profile with a larger jump than the confirmed one asks again. At an automatic start nobody can answer, so then matching goes on again.
 
 ### 5.5 Time alignment
 Conv filters whose main peak is delayed by more than 1 ms, such as linear-phase filters, get a matching delay in the unfiltered path. It uses the smallest delay among the channels. The laptop desk filters peak within 7 samples and need none.
@@ -217,25 +216,37 @@ The previous profile stays one click away.
 
 - **Background process:** `easycamilla daemon` owns the audio route and CamillaDSP, so correction continues after the window closes. The window and the command line send it requests over a private socket. `easycamilla service install` starts it at login, as a systemd user service. It ends by itself when the filters are off. CamillaDSP's WebSocket listens on `127.0.0.1` only.
 - **Recovery:** every second the process compares CamillaDSP and the audio route with what they should be. After a crash, or a change by another program, it restarts CamillaDSP with the filters on; players are silent meanwhile. After four failures within a minute it stops, with the normal output muted.
-- **Logout:** the output is muted at the volume the user had, and unmuted once the filters run again.
+- **Logout:** the output is muted at the volume the user had, and unmuted once the filters run again. Until then, the window and `easycamilla status` say why there is no sound and what to do.
+- **Removal:** the deb, rpm and Arch packages turn the filters off before they are removed, for each logged-in user, and remove the start at login. The output is muted if that is louder. An upgrade changes nothing. `install.sh --remove` does the same.
 - **Audio route:** player -> virtual input -> CamillaDSP -> output device. The backend is PipeWire, for which CamillaDSP publishes a build. The app creates the virtual input and links the ports itself.
 - **Playback buffer:** CamillaDSP's PipeWire backend starts with an empty buffer, so one late block causes an audible 21 ms gap. The proof measured this. Linking the output 80 ms after the input leaves a reserve; total delay is then 107 ms. `target_level` does not help, because it only steers rate adjustment.
 - **Dropouts:** the app counts "buffer empty" messages from the engine and shows them.
 - **No feedback:** the app refuses a route where CamillaDSP captures its own output.
-- **No double correction:** setup warns if it finds another CamillaDSP instance.
 - **Sample rate:** the engine runs at the filter rate. Audio at other rates, such as 44.1 kHz music, is resampled before the filters.
-- **Existing configuration:** setup reads its `devices` section. If it also contains processing, such as a crossover, version 1 stops and explains that it would be lost. It never overwrites the file.
-- **Off switch:** "Disconnect" restores the original audio route, under the exit rules below.
+- **Existing configuration:** never read and never overwritten.
+- **Off switch:** "Turn off" restores the normal audio route, under the exit rules below.
+
+### Volume and mute
+
+**Nothing but a choice that the user confirmed, with the right figure, makes the sound louder or undoes a mute.** When in doubt, the sound is muted, with a message that says how to get it back.
+
+1. **A device that takes over the sound** gets the lowest volume of both, and is muted if either one is. This holds for a change of output, for turning the filters on on another device than the one that played, and for a device that was unplugged.
+2. **An automatic start** (login, a restart of PipeWire) has no such other device. The output keeps its own volume, but never above the last one it had with the filters on.
+3. **A confirmation is for one figure.** If the sound would get more than 1 dB louder than the question said, because something changed meanwhile, the app asks again.
+4. **A mute by the app** is lifted when the filters are on again. Once the user unmutes the output, a later mute is theirs and stays. The app notices this while it runs, its window is open, or a command is used.
+5. **A volume or mute that the output refuses** is tried again every second, and shown until it works.
+
+A change to a profile that is up to 3 dB louder needs no confirmation.
 
 ### Leaving the filtered route
 
 Without the filters and the app's volume, the same music can be far louder: the review measured jumps of 10 to 41 dB. So:
 
-1. **Chosen by the user:** the volume stays as it is, because it is set on the device. If sound will get louder, the app says by how much and asks for confirmation.
-2. **Anything else** (engine crash, error, closed terminal, recovery): the normal output returns muted, with a message.
+1. **Chosen by the user:** the volume stays as it is, because it is set on the device. If sound will get louder, the app says by how much and asks for confirmation. Players return to the chosen output. That is another device only if the chosen output was not the default one at the start; then the figure includes the difference in volume, and a mute goes along.
+2. **Anything else** (engine crash, error, closed terminal, recovery): the normal output returns muted, with a message. After a restart of PipeWire, each output that becomes the default is muted as soon as it appears, until the filters are back. In the test that takes less than 0.1 s. An unmute by the user holds.
 3. PipeWire ignores changes of volume and mute on a sleeping output, without an error. The app wakes the output with a moment of silence, and reads every change back. If an output cannot be muted, players stay on the silent virtual input.
    The volume itself is always on the device: the app copies it between the virtual input, which the volume keys act on, and the output.
-4. The output must be a real device. An effect such as Easy Effects as output could feed sound back into the input.
+4. The output must be a real device with two channels. An effect such as Easy Effects as output could feed sound back into the input.
 5. The engine's `volume_limit` is 0 dB, so no other program can raise the level through CamillaDSP's volume control.
 
 ### Problems the user may see
@@ -245,8 +256,8 @@ Without the filters and the app's volume, the same music can be far louder: the 
 | Engine stopped or connection lost | Silence, then the filters come back by themselves. The status shows the last problem |
 | Output device unplugged | Say so, stay silent, resume when it returns |
 | Another program changed the configuration | The app owns this CamillaDSP, so it restores its own configuration and says so |
-| Clipping | Show the count, offer 3 dB more attenuation on both paths |
-| Background process killed | The engine stops with it. Players stay silent until `easycamilla restore`, which the service runs by itself |
+| Clipping | Show the count |
+| Background process killed | The engine stops with it. Players stay silent until the filters start again or the normal sound is restored. The window and `easycamilla status` offer both, and the service restores by itself |
 
 ## 8. Architecture
 
@@ -264,7 +275,7 @@ Without the filters and the app's volume, the same music can be far louder: the 
 
 All packages except `ui` work without a window, so a small command-line tool can exercise them and the UI toolkit can be replaced.
 
-WebSocket commands needed: `GetVersion`, `GetState`, `GetStopReason`, `GetConfigJson`, `ValidateConfig`, `SetConfig`, `SetConfigFilePath`, `GetFaders`, `SetFaderMute`, `SetFaderVolume`, `GetClippedSamples`.
+WebSocket commands used: `GetConfigJson`, `ValidateConfig`, `SetConfig`, `GetFaders`, `SetFaderMute`, `GetClippedSamples`.
 
 Library: `~/.local/share/<app>/profiles/`. Settings: `~/.config/<app>/`. The app works offline and sends no telemetry.
 
@@ -276,7 +287,20 @@ GoWaku is at version 0.4, and its roadmap lists real Linux GPUs, GNOME and KDE a
 2. **Core: built.** Importer, checks, generator, library with versions, apply with rollback, recovery, background process and command line. `scripts/live_test.py` tests it on PipeWire without sound.
 3. **Window: built.** Main control, import dialog, library with versions, setup with the CamillaDSP download, start at login. Output dialog with test tones.
    **Packages: built.** `scripts/package.sh` makes deb, rpm, Arch and tar.gz files for amd64 and arm64. `scripts/distro_test.sh` installs them in clean containers and runs the filters there: Ubuntu 24.04, Debian 13, Fedora and Arch pass, with PipeWire 1.0 to 1.6.
+   **Safety: tested.** `scripts/safety_test.sh` checks the rules for volume and mute in section 7 with the real program, in containers with their own PipeWire.
 4. **After the first release:** see the roadmap in section 12.
+
+### Not built yet
+
+Earlier versions of this document promised these:
+
+- A watched folder that offers each new Cavern export.
+- A global shortcut of our own.
+- The state "Switching" in the window, and "Unknown" if the engine does not answer. The terminal has "Unknown".
+- A warning if another CamillaDSP runs.
+- An offer to change the engine rate if the filters have another one.
+- An offer of 3 dB more attenuation when the sound clips.
+- Reading the devices from an existing CamillaDSP configuration.
 
 ## 10. Acceptance criteria for release 1
 
