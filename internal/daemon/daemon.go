@@ -315,7 +315,7 @@ func (d *daemon) start() {
 		return
 	}
 	if d.sess == nil {
-		_, err := d.apply(*d.saved.Active, true)
+		_, err := d.apply(*d.saved.Active, true, true)
 		if errors.Is(err, system.ErrNoOutput) {
 			d.saved.Problem = err.Error()
 			return
@@ -407,17 +407,17 @@ func (d *daemon) handle(q Request) (Response, error) {
 	case "status":
 		return Response{}, nil
 	case "apply":
-		return d.apply(q.Profile, q.Louder)
+		return d.apply(q.Profile, q.Louder, false)
 	case "start":
 		if d.saved.Active == nil {
 			return Response{}, errors.New("no profile was used yet")
 		}
-		return d.apply(*d.saved.Active, q.Louder)
+		return d.apply(*d.saved.Active, q.Louder, false)
 	case "undo":
 		if d.saved.Previous == nil {
 			return Response{}, errors.New("there is no previous profile")
 		}
-		return d.apply(*d.saved.Previous, q.Louder)
+		return d.apply(*d.saved.Previous, q.Louder, false)
 	case "set":
 		return d.set(q)
 	case "switch":
@@ -437,7 +437,7 @@ func (d *daemon) handle(q Request) (Response, error) {
 // loudnessStep is the increase in dB that needs a confirmation.
 const loudnessStep = 3
 
-func (d *daemon) apply(ref Ref, louder bool) (r Response, err error) {
+func (d *daemon) apply(ref Ref, louder, auto bool) (r Response, err error) {
 	next := &loaded{ref: ref}
 	var e library.Entry
 	if next.profile, e, err = d.lib.Load(ref.ID, ref.Version); err != nil {
@@ -456,7 +456,7 @@ func (d *daemon) apply(ref Ref, louder bool) (r Response, err error) {
 	}
 	if d.sess == nil {
 		d.sess, err = session.Start(session.Options{Engine: d.dirs.engine(d.settings), Output: d.settings.Output, AllowVirtual: d.settings.AllowVirtual,
-			Buffer: time.Duration(d.settings.BufferMs) * time.Millisecond, Rate: next.profile.Rate}, config)
+			Buffer: time.Duration(d.settings.BufferMs) * time.Millisecond, Rate: next.profile.Rate, Auto: auto}, config)
 		if err != nil {
 			d.sess = nil
 			return r, err

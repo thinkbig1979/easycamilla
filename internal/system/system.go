@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,7 @@ func run(name string, args ...string) (string, error) {
 func DefaultSink() (string, error) { return run("pactl", "get-default-sink") }
 
 type sink struct {
+	index     int // another one after the device was away
 	hardware  bool
 	connected bool // false only if the device reports that nothing is plugged in
 	mute      bool
@@ -64,6 +66,7 @@ func sinks() (map[string]sink, error) {
 		return nil, err
 	}
 	var list []struct {
+		Index       int      `json:"index"`
 		Name        string   `json:"name"`
 		Description string   `json:"description"`
 		Mute        bool     `json:"mute"`
@@ -80,7 +83,7 @@ func sinks() (map[string]sink, error) {
 	}
 	m := map[string]sink{}
 	for _, s := range list {
-		info := sink{hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
+		info := sink{index: s.Index, hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
 		for _, p := range s.Ports {
 			if p.Name == s.ActivePort {
 				info.port, info.connected = p.Description, p.Availability != "not available"
@@ -153,7 +156,16 @@ type Route struct {
 	Output   string `json:"output"`
 	Dir      string `json:"-"` // for files of this run, overwritten by the next
 	lock     *os.File
-	synced   level
+	synced   level // of the virtual sink and the output, when they were last the same
+	index    int   // of the output at that time
+}
+
+func (r *Route) save() error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(filepath.Join(r.Dir, "route.json"), b)
 }
 
 // StateDir holds what is needed to recover, it survives a reboot.
@@ -235,6 +247,18 @@ type level struct {
 
 func (a level) equal(b level) bool { return a.mute == b.mute && slices.Equal(a.volume, b.volume) }
 
+// quietest is the rule for a device that takes over the sound: the lowest
+// volume of both, and muted if either one is. So nothing gets louder, and no
+// mute is undone, without a choice of the user.
+func quietest(device, before level) level {
+	l := level{mute: device.mute || before.mute}
+	highest := slices.Max(before.volume)
+	for _, v := range device.volume {
+		l.volume = append(l.volume, min(v, highest))
+	}
+	return l
+}
+
 func readLevel(sink string) (l level, err error) {
 	if l.volume, err = volumes(sink); err == nil {
 		l.mute, err = Muted(sink)
@@ -255,14 +279,20 @@ func setLevel(sink string, l level) error {
 		for _, v := range l.volume {
 			args = append(args, strconv.Itoa(v))
 		}
+		before, err := volumes(sink)
+		if err != nil {
+			return err
+		}
 		if _, err := run("pactl", args...); err != nil {
 			return err
 		}
+		var now []int
 		if !eventually(func() bool {
-			now, err := volumes(sink)
+			now, err = volumes(sink)
 			// A device may round the volume.
 			return err == nil && slices.EqualFunc(now, l.volume, func(a, b int) bool { return a-b <= 700 && b-a <= 700 })
-		}) {
+		}) && (err != nil || slices.Equal(now, before) || slices.Max(now) > slices.Max(l.volume)) {
+			// A device with large steps takes a softer one, that is fine.
 			return fmt.Errorf("the volume of %s could not be set", sink)
 		}
 		if !l.mute {
@@ -320,49 +350,149 @@ func (r *Route) SyncVolume() error {
 		return err
 	}
 	if virtual.equal(device) {
-		r.synced = device
-		return nil
+		return r.settle(device)
 	}
 	// The one that changed since the last time is what the user set.
 	if r.synced.volume != nil && !virtual.equal(r.synced) {
-		err = setLevel(r.Output, virtual)
-		r.synced = virtual
-	} else {
-		err = setLevel(InputSink, device)
-		r.synced = device
+		if err := setLevel(r.Output, virtual); err != nil {
+			return err // synced stays as it was, so the next round tries again
+		}
+		return r.settle(virtual)
+	}
+	// Or the device was away for a moment, and has another volume now.
+	if all, err := sinks(); err != nil {
+		return err
+	} else if all[r.Output].index != r.index {
+		return r.Returned()
+	}
+	if err := setLevel(InputSink, device); err != nil {
+		return err
+	}
+	return r.settle(device)
+}
+
+// Returned gives a device that was away the volume from before, or its own if
+// that is lower. Call it before the engine plays on the device again.
+func (r *Route) Returned() error {
+	now, err := readLevel(InputSink) // also what the volume keys did meanwhile
+	if err != nil {
+		return err
+	}
+	return r.take(now)
+}
+
+// take gives the output, which takes over the sound, the quietest of both levels,
+// and the virtual sink the same.
+func (r *Route) take(before level) error {
+	all, err := sinks()
+	if err != nil {
+		return err
+	}
+	device, err := ownLevel(r.Dir, r.Output)
+	if err != nil {
+		return err
+	}
+	device = quietest(device, before)
+	if err := setLevel(r.Output, device); err != nil {
+		return err
+	}
+	forget(r.Dir, r.Output)
+	if err := setLevel(InputSink, device); err != nil {
+		return err
+	}
+	r.index = all[r.Output].index
+	return r.settle(device)
+}
+
+// settle remembers the level that the virtual sink and the output now share.
+// The file is for an automatic start, see Activate.
+func (r *Route) settle(l level) error {
+	if r.synced.equal(l) {
+		return nil
+	}
+	r.synced = l
+	b, err := json.Marshal(lastLevel{r.Output, l.volume})
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(filepath.Join(r.Dir, lastFile), b)
+}
+
+const lastFile = "last-volume.json"
+
+// lastLevel is the volume that an output had with the filters on.
+type lastLevel struct {
+	Output string `json:"output"`
+	Volume []int  `json:"volume"`
+}
+
+// Outputs that we muted are in a file, one name per line, so that only those
+// are unmuted again. ours changes that list while no other process does.
+// Outputs that are seen unmuted are dropped first: the user has decided, and a
+// later mute is theirs.
+func ours(dir string, change func(names []string) ([]string, error)) error {
+	l, err := os.OpenFile(filepath.Join(dir, mutedFile+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	file := filepath.Join(dir, mutedFile)
+	b, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	before := strings.Fields(string(b))
+	names := slices.DeleteFunc(slices.Clone(before), func(n string) bool { m, err := Muted(n); return err == nil && !m })
+	names, err = change(names)
+	switch {
+	case slices.Equal(before, names):
+	case len(names) == 0:
+		err = errors.Join(err, os.Remove(file))
+	default:
+		err = errors.Join(err, atomicfile.Write(file, []byte(strings.Join(names, "\n"))))
 	}
 	return err
 }
 
 // safeMute mutes an output before players reach it. If the user had not muted
-// it, Unmute may undo it.
+// it, Activate may undo it.
 func safeMute(dir, name string) error {
-	before, err := Muted(name)
-	if err != nil {
-		return err
-	}
-	if before {
-		return nil
-	}
-	if err := awake(name, func() error { return setMute(name, true) }); err != nil {
-		return err
-	}
-	return atomicfile.Write(filepath.Join(dir, mutedFile), []byte(name))
+	return ours(dir, func(names []string) ([]string, error) { return muteIn(names, name) })
 }
 
-// mutedByUs returns the output that safeMute muted. Once it is seen unmuted,
-// the user has decided, and a later mute is theirs.
-func mutedByUs(dir string) string {
-	file := filepath.Join(dir, mutedFile)
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return ""
+func muteIn(names []string, name string) ([]string, error) {
+	before, err := Muted(name)
+	if err != nil || before {
+		return names, err
 	}
-	if m, err := Muted(string(b)); err == nil && !m {
-		_ = os.Remove(file)
-		return ""
+	if err := awake(name, func() error { return setMute(name, true) }); err != nil {
+		return names, err
 	}
-	return string(b)
+	return append(names, name), nil
+}
+
+// mutedByUs lists the outputs that safeMute muted, and that still are.
+func mutedByUs(dir string) (names []string) {
+	_ = ours(dir, func(n []string) ([]string, error) { names = n; return n, nil })
+	return names
+}
+
+// forget makes the mute of an output that of the user.
+func forget(dir, name string) {
+	_ = ours(dir, func(n []string) ([]string, error) {
+		return slices.DeleteFunc(slices.Clone(n), func(x string) bool { return x == name }), nil
+	})
+}
+
+// ownLevel is the level of an output as the user left it, without our mute.
+func ownLevel(dir, name string) (level, error) {
+	byUs := slices.Contains(mutedByUs(dir), name)
+	l, err := readLevel(name)
+	l.mute = l.mute && !byUs
+	return l, err
 }
 
 // CheckMuted forgets our mute if the user has unmuted the output. Call it
@@ -478,11 +608,7 @@ func Prepare(output string, rate int, allowVirtual bool) (*Route, error) {
 	if !out.hardware && !allowVirtual {
 		return fail(fmt.Errorf("output %q is not a real device. It may send the sound back and cause feedback; choose another output", r.Output))
 	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return fail(err)
-	}
-	if err := atomicfile.Write(filepath.Join(dir, "route.json"), b); err != nil {
+	if err := r.save(); err != nil {
 		return fail(err)
 	}
 	// Without monitor.channel-volumes, its volume does not change the sound:
@@ -597,36 +723,108 @@ func (r *Route) OutputPresent() (bool, error) {
 	return ok, err
 }
 
-// Activate sends players to the virtual sink, at the volume they had. An
-// output that we muted for safety is unmuted again; a mute of the user stays.
-func (r *Route) Activate() error {
-	device, err := readLevel(r.Output)
+// Activate sends players to the virtual sink. Outputs that we muted for safety
+// are unmuted again; a mute of the user stays. The output is not louder than:
+//   - at an automatic start, the last time that it had the filters
+//   - else the device that played until now, if that is another one
+func (r *Route) Activate(auto bool) error {
+	device, err := ownLevel(r.Dir, r.Output)
 	if err != nil {
 		return err
 	}
-	ours := mutedByUs(r.Dir)
-	if ours == r.Output {
-		device.mute = false
-	}
-	if err := setLevel(InputSink, device); err != nil {
+	all, err := sinks()
+	if err != nil {
 		return err
 	}
-	if _, err := run("pactl", "set-default-sink", InputSink); err != nil {
-		return err
+	var last lastLevel
+	if b, err := os.ReadFile(filepath.Join(r.Dir, lastFile)); err == nil {
+		_ = json.Unmarshal(b, &last) // damaged: no volume is known
 	}
-	// From here on, nobody plays directly to the output that was muted.
-	if ours != "" {
-		if err := awake(ours, func() error { return setMute(ours, false) }); err == nil {
-			_ = os.Remove(filepath.Join(r.Dir, mutedFile))
+	target := device
+	if _, ok := all[r.Previous]; auto && (last.Output == r.Output || last.Output == "") {
+		if len(last.Volume) > 0 {
+			target = quietest(device, level{volume: last.Volume})
+		}
+	} else if ok && r.Previous != r.Output {
+		previous, err := ownLevel(r.Dir, r.Previous)
+		if err != nil {
+			return err
+		}
+		target = quietest(device, previous)
+	}
+	if !target.equal(device) {
+		// Not unmuted here: players may still use the device without the filters.
+		now, err := Muted(r.Output)
+		if err != nil {
+			return err
+		}
+		if err := setLevel(r.Output, level{target.volume, target.mute || now}); err != nil {
+			return err
 		}
 	}
-	r.synced = device
-	return nil
+	if err := setLevel(InputSink, target); err != nil {
+		return err
+	}
+	if err := ours(r.Dir, func(names []string) ([]string, error) {
+		if _, err := run("pactl", "set-default-sink", InputSink); err != nil {
+			return names, err
+		}
+		// From here on, nobody plays directly to the outputs that were muted.
+		return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+			if name == r.Output && target.mute {
+				return true // now a mute of the user
+			}
+			return awake(name, func() error { return setMute(name, false) }) == nil
+		}), nil
+	}); err != nil {
+		return err
+	}
+	r.index = all[r.Output].index
+	return r.settle(target)
 }
+
+// Level is what the volume keys set.
+func (r *Route) Level() (level, error) { return readLevel(InputSink) }
+
+// Louder is how much louder the sound gets, in dB, if players go back to the
+// device from before. That is another one if the chosen output was not the
+// default. It does not count the filters.
+func (r *Route) Louder() (float64, error) {
+	if r.Previous == r.Output {
+		return 0, nil
+	}
+	all, err := sinks()
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := all[r.Previous]; !ok {
+		return 0, nil // undo chooses an output and mutes it
+	}
+	now, err := readLevel(InputSink)
+	if err != nil {
+		return 0, err
+	}
+	then, err := readLevel(r.Previous)
+	if err != nil || then.mute || now.mute {
+		return 0, err // now.mute: Close takes the mute along
+	}
+	return decibels(slices.Max(then.volume)) - decibels(slices.Max(now.volume)), nil
+}
+
+// decibels converts a volume of PulseAudio. 0 is silence, here -180 dB.
+func decibels(volume int) float64 { return 60 * math.Log10(max(float64(volume), 65.536)/65536) }
 
 // Close restores the original route. With mute, or if the original output is
 // gone, it is muted. It returns the output that players now use, if muted.
 func (r *Route) Close(mute, live bool) (string, error) {
 	defer r.lock.Close()
+	if !mute && !live && r.Previous != r.Output {
+		// A mute of the user goes along to the other device.
+		if now, err := readLevel(InputSink); err != nil {
+			mute = true
+		} else if now.mute {
+			mute = awake(r.Previous, func() error { return setMute(r.Previous, true) }) != nil
+		}
+	}
 	return undo(r.Dir, mute, live)
 }

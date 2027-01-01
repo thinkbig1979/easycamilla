@@ -28,6 +28,7 @@ type Options struct {
 	AllowVirtual bool   // for tests
 	Buffer       time.Duration
 	Rate         int
+	Auto         bool // not started by the user: after login, or after a restart of PipeWire
 }
 
 type State string
@@ -47,6 +48,8 @@ type Status struct {
 	Dropouts int         `json:"dropouts"`
 	Restarts int         `json:"restarts"`
 	Problem  string      `json:"problem,omitempty"` // the last one, also if it was solved
+	// VolumeProblem is set as long as the output does not take the volume or mute.
+	VolumeProblem string `json:"volume_problem,omitempty"`
 }
 
 // ErrRouteLost means that PipeWire was restarted. Starting again helps.
@@ -177,15 +180,18 @@ func (s *Session) SetOutput(name string) error {
 		if name == old {
 			return nil
 		}
+		level, err := s.route.Level()
+		if err != nil {
+			return err
+		}
 		move := func(to string) error {
 			s.stopEngine()
-			if err := s.route.SetOutput(to); err != nil {
+			if err := s.route.SetOutput(to, level); err != nil {
 				return err
 			}
 			return s.startEngine()
 		}
-		err := move(name)
-		if err != nil {
+		if err := move(name); err != nil {
 			if back := move(old); back != nil {
 				return errors.Join(err, s.recover(back))
 			}
@@ -194,6 +200,13 @@ func (s *Session) SetOutput(name string) error {
 		s.update(func(t *Status) { t.Output, t.Problem = name, "" })
 		return nil
 	})
+}
+
+// Louder is how much louder the device is that players go back to, in dB. It
+// does not count the filters.
+func (s *Session) Louder() (db float64, err error) {
+	err = s.do(func() (err error) { db, err = s.route.Louder(); return err })
+	return db, err
 }
 
 // Stop ends the session. Only if loud is set does the output stay unmuted,
@@ -242,7 +255,7 @@ func (s *Session) open() error {
 	if err := s.startEngine(); err != nil {
 		return err
 	}
-	if err := s.route.Activate(); err != nil {
+	if err := s.route.Activate(s.opts.Auto); err != nil {
 		return err
 	}
 	s.update(func(t *Status) { t.InUse, t.Output = true, s.route.Output })
@@ -319,7 +332,7 @@ func (s *Session) recover(problem error) error {
 		}
 		if ok, err := s.route.OutputPresent(); err == nil && !ok {
 			s.stopEngine()
-			s.update(func(t *Status) { t.State = Waiting })
+			s.update(func(t *Status) { t.State, t.VolumeProblem = Waiting, "" })
 			return problem
 		}
 		s.restarts = slices.DeleteFunc(s.restarts, func(t time.Time) bool { return time.Since(t) > restartWindow })
@@ -329,12 +342,22 @@ func (s *Session) recover(problem error) error {
 		}
 		s.restarts = append(s.restarts, time.Now())
 		s.update(func(t *Status) { t.Restarts++ })
-		err := s.startEngine()
+		err := s.resume()
 		if err == nil {
 			return problem
 		}
 		problem = errors.Join(problem, err)
 	}
+}
+
+// resume starts the engine again. The output may have been away meanwhile, and
+// have another volume now.
+func (s *Session) resume() error {
+	s.stopEngine()
+	if err := s.route.Returned(); err != nil {
+		return err
+	}
+	return s.startEngine()
 }
 
 // lost waits until the audio system answers, and returns an error if it was
@@ -377,7 +400,10 @@ func (s *Session) loop() error {
 				}
 				continue
 			}
-			if err := s.route.SyncVolume(); err != nil && s.client != nil {
+			if s.client == nil {
+				continue // the output is away, see resume
+			}
+			if err := s.syncVolume(); err != nil {
 				// Is the virtual sink gone? Then players are unfiltered now.
 				if err := s.lost(); err != nil {
 					s.fatal = err
@@ -390,7 +416,7 @@ func (s *Session) loop() error {
 			}
 			if s.client == nil {
 				if ok, err := s.route.OutputPresent(); err == nil && ok {
-					if err := s.startEngine(); err != nil {
+					if err := s.resume(); err != nil {
 						_ = s.recover(err)
 					}
 				}
@@ -431,7 +457,21 @@ func (s *Session) check() error {
 	if err := s.route.Check(); err != nil {
 		return err
 	}
-	return s.route.SyncVolume()
+	// No reason to start the engine again: it is the output that refuses.
+	_ = s.syncVolume()
+	return nil
+}
+
+// syncVolume copies the volume and mute, and shows a failure until it works:
+// the user may think that the sound is off.
+func (s *Session) syncVolume() error {
+	err := s.route.SyncVolume()
+	s.update(func(t *Status) {
+		if t.VolumeProblem = ""; err != nil {
+			t.VolumeProblem = err.Error()
+		}
+	})
+	return err
 }
 
 // process is a running CamillaDSP.

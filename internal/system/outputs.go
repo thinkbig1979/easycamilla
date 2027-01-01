@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -77,40 +75,21 @@ func CheckOutput(name string, allowVirtual bool) error {
 }
 
 // SetOutput makes another device the output. The engine must be stopped, so
-// that nothing plays meanwhile. The device never gets louder by this: it takes
-// its own volume or that of the old output, whichever is lower.
-func (r *Route) SetOutput(name string) error {
-	now, err := readLevel(InputSink)
+// that nothing plays meanwhile. now is the level from before the change: the
+// device never gets louder than that, and a mute stays. Turning the filters off
+// then leaves the sound on this device, so that is what the file says, before
+// anything can play there.
+func (r *Route) SetOutput(name string, now level) error {
+	old := *r
+	r.Output, r.Previous, r.synced = name, name, level{}
+	err := r.take(now)
+	if err == nil {
+		err = r.save()
+	}
 	if err != nil {
-		return err
+		*r = old
 	}
-	device, err := readLevel(name)
-	if err != nil {
-		return err
-	}
-	if mutedByUs(r.Dir) == name {
-		device.mute = false
-	}
-	highest := slices.Max(now.volume)
-	for i, v := range device.volume {
-		device.volume[i] = min(v, highest)
-	}
-	if err := setLevel(name, device); err != nil {
-		return err
-	}
-	if !device.mute && mutedFileHolds(r.Dir, name) {
-		_ = os.Remove(filepath.Join(r.Dir, mutedFile))
-	}
-	if err := setLevel(InputSink, device); err != nil {
-		return err
-	}
-	r.Output, r.synced = name, device
-	return nil
-}
-
-func mutedFileHolds(dir, name string) bool {
-	b, err := os.ReadFile(filepath.Join(dir, mutedFile))
-	return err == nil && string(b) == name
+	return err
 }
 
 const toneRate = 48000

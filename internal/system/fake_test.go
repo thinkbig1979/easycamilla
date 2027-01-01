@@ -22,7 +22,7 @@ type fakeSink struct {
 	Mute    bool
 	Virtual bool   // not a real device
 	Map     string // channel map, default front-left,front-right
-	Stuck   bool   // refuses a new volume
+	Stuck   bool   // refuses a new volume or mute
 	Step    int    // rounds the volume down to a multiple of this
 }
 
@@ -123,7 +123,7 @@ func fakeCommand(name string, args []string) (code int) {
 				fmt.Println("Mute:", map[bool]string{true: "yes", false: "no"}[s.Mute])
 			}
 		case args[0] == "set-sink-mute":
-			if s := one(args[1]); s != nil {
+			if s := one(args[1]); s != nil && !s.Stuck {
 				s.Mute = args[2] == "1"
 			}
 		case args[0] == "get-sink-volume":
@@ -235,11 +235,11 @@ func (a audio) expectDefault(when, want string) {
 }
 
 // route starts the filters, without an engine.
-func (a audio) route(output string) *Route {
+func (a audio) route(output string, auto bool) *Route {
 	a.t.Helper()
 	r, err := Prepare(output, 48000, false)
 	if err == nil {
-		err = r.Activate()
+		err = r.Activate(auto)
 	}
 	if err != nil {
 		a.t.Fatal(err)
