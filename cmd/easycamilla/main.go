@@ -414,6 +414,9 @@ func show(s daemon.Status) {
 		if s.VolumeProblem != "" {
 			fmt.Println("NOTE:", advice(s))
 		}
+		if s.Open != "" {
+			fmt.Printf("NOTE: %s (%s)\n", daemon.OpenText, s.Open)
+		}
 		if m, _ := system.Muted(s.Output); m && s.VolumeProblem == "" {
 			fmt.Println("NOTE:", advice(s))
 		}

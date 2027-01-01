@@ -50,6 +50,8 @@ type Status struct {
 	Problem  string      `json:"problem,omitempty"` // the last one, also if it was solved
 	// VolumeProblem is set as long as the output does not take the volume or mute.
 	VolumeProblem string `json:"volume_problem,omitempty"`
+	// Open is why CamillaDSP could not be closed to other programs, see seal.
+	Open string `json:"open,omitempty"`
 }
 
 // ErrRouteLost means that PipeWire was restarted. Starting again helps.
@@ -238,7 +240,7 @@ func (s *Session) run(ready chan<- error) {
 	}
 	s.stopEngine()
 	s.err = err
-	s.update(func(t *Status) { t.State, t.Path, t.InUse = Stopped, "", false })
+	s.update(func(t *Status) { t.State, t.Path, t.InUse, t.Open = Stopped, "", false, "" })
 }
 
 func (s *Session) open() error {
@@ -262,7 +264,8 @@ func (s *Session) open() error {
 	return nil
 }
 
-func (s *Session) startEngine() error {
+// startEngineOnce starts the engine and connects it. See startEngine.
+func (s *Session) startEngineOnce() error {
 	s.stopEngine()
 	file := filepath.Join(s.route.Dir, "config.yml")
 	if err := os.WriteFile(file, s.config, 0o600); err != nil {
@@ -285,6 +288,9 @@ func (s *Session) startEngine() error {
 	if s.client, err = engine.Dial(ctx, s.proc.port); err != nil {
 		s.client = nil
 		return errors.Join(err, s.proc.problem())
+	}
+	if err := s.close(); err != nil {
+		return err
 	}
 	if err := s.route.Connect(s.opts.Buffer); err != nil {
 		return err

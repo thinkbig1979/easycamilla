@@ -203,8 +203,19 @@ func (d *daemon) settled() {
 func Doctor(d Dirs) ([]system.Finding, error) {
 	var s Settings
 	err := readJSON(d.settings(), &s)
-	return system.Doctor(d.engine(s), s.Output), err
+	list := system.Doctor(d.engine(s), s.Output)
+	if engine := slices.IndexFunc(list, func(f system.Finding) bool { return f.Engine && !f.OK }); engine < 0 {
+		f := system.Finding{What: "CamillaDSP is closed to other programs", OK: true, Optional: true}
+		if err := session.CheckSeal(d.engine(s)); err != nil {
+			f.OK, f.Detail, f.Fix = false, err.Error(), OpenText+" Closing it needs Linux 5.7 or later, and permission for a program to look into the programs it started."
+		}
+		list = append(list, f)
+	}
+	return list, err
 }
+
+// OpenText explains Status.Open.
+const OpenText = "Other programs on this computer can control CamillaDSP: they can change the sound, and write files in your name. The filters work as usual."
 
 // engine finds CamillaDSP. It is looked up at every start, because it can be
 // installed while we run.

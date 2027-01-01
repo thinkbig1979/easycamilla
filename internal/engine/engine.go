@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"sync"
 	"time"
 
@@ -18,20 +20,30 @@ import (
 type Client struct {
 	mu   sync.Mutex
 	conn *websocket.Conn
+	// LocalPort is the port of our side of the connection.
+	LocalPort int
 }
 
 // Dial retries until the engine accepts the connection or ctx ends.
 func Dial(ctx context.Context, port int) (*Client, error) {
+	local := 0
+	direct := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := new(net.Dialer).DialContext(ctx, network, address)
+		if err == nil {
+			local = c.LocalAddr().(*net.TCPAddr).Port
+		}
+		return c, err
+	}}}
 	for {
-		conn, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d", port), nil)
+		conn, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d", port), &websocket.DialOptions{HTTPClient: direct})
 		if err == nil {
 			conn.SetReadLimit(16 << 20)
-			return &Client{conn: conn}, nil
+			return &Client{conn: conn, LocalPort: local}, nil
 		}
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("no connection to CamillaDSP: %w", err)
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(5 * time.Millisecond): // short: until then, others can connect
 		}
 	}
 }

@@ -214,7 +214,9 @@ The previous profile stays one click away.
 
 ## 7. System integration
 
-- **Background process:** `easycamilla daemon` owns the audio route and CamillaDSP, so correction continues after the window closes. The window and the command line send it requests over a private socket. `easycamilla service install` starts it at login, as a systemd user service. It ends by itself when the filters are off. CamillaDSP's WebSocket listens on `127.0.0.1` only.
+- **Background process:** `easycamilla daemon` owns the audio route and CamillaDSP, so correction continues after the window closes. The window and the command line send it requests over a private socket. `easycamilla service install` starts it at login, as a systemd user service. It ends by itself when the filters are off.
+- **CamillaDSP is closed to other programs:** its WebSocket listens on `127.0.0.1`, without a password, and accepts any configuration. So every program on the computer could make the sound louder, or write a file in the user's name. Right after the app is connected, it closes the port: it borrows the listening socket of CamillaDSP, which is its own child process, and ties it to a network device that does not exist. From then on, other programs can neither control nor monitor this CamillaDSP. If another program connected before that, the engine starts again, at most three times. If our own connection is lost, the engine starts again too, because nobody can connect any more.
+  This needs Linux 5.7 or later, and a system that lets a program look into the programs it started. Where that is impossible, the filters run, and `easycamilla doctor`, `easycamilla status` and the window say that CamillaDSP is open to other programs. Tested on Debian 13 and in containers on its kernel, not on the kernels of Ubuntu, Fedora and Arch.
 - **Recovery:** every second the process compares CamillaDSP and the audio route with what they should be. After a crash, or a change by another program, it restarts CamillaDSP with the filters on; players are silent meanwhile. After four failures within a minute it stops, with the normal output muted.
 - **Logout:** the output is muted at the volume the user had, and unmuted once the filters run again. Until then, the window and `easycamilla status` say why there is no sound and what to do.
 - **Removal:** the deb, rpm and Arch packages turn the filters off before they are removed, for each logged-in user, and remove the start at login. The output is muted if that is louder. An upgrade changes nothing. `install.sh --remove` does the same.
@@ -247,7 +249,7 @@ Without the filters and the app's volume, the same music can be far louder: the 
 3. PipeWire ignores changes of volume and mute on a sleeping output, without an error. The app wakes the output with a moment of silence, and reads every change back. If an output cannot be muted, players stay on the silent virtual input.
    The volume itself is always on the device: the app copies it between the virtual input, which the volume keys act on, and the output.
 4. The output must be a real device with two channels. An effect such as Easy Effects as output could feed sound back into the input.
-5. The engine's `volume_limit` is 0 dB, so no other program can raise the level through CamillaDSP's volume control.
+5. The engine's `volume_limit` is 0 dB, so the volume control of CamillaDSP cannot raise the level, also where its port could not be closed.
 
 ### Problems the user may see
 
@@ -255,7 +257,7 @@ Without the filters and the app's volume, the same music can be far louder: the 
 | --- | --- |
 | Engine stopped or connection lost | Silence, then the filters come back by themselves. The status shows the last problem |
 | Output device unplugged | Say so, stay silent, resume when it returns |
-| Another program changed the configuration | The app owns this CamillaDSP, so it restores its own configuration and says so |
+| Another program changed the configuration, where the port could not be closed | The app owns this CamillaDSP, so it restores its own configuration and says so |
 | Clipping | Show the count |
 | Background process killed | The engine stops with it. Players stay silent until the filters start again or the normal sound is restored. The window and `easycamilla status` offer both, and the service restores by itself |
 

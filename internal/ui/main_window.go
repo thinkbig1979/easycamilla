@@ -232,6 +232,9 @@ func (m Main) notice() gowaku.Widget {
 		b.Message = "The sound may still play. EasyCamilla keeps trying. " + s.VolumeProblem
 	case s.State == session.Running && muted:
 		b.Title, b.Message = out+" is muted", "Turn its volume down, then unmute it in the sound settings."
+	case s.State == session.Running && s.Open != "":
+		b.Title, b.Message = "CamillaDSP is open to other programs", daemon.OpenText
+		b.Action, b.OnAction = "Details", m.Actions.Setup
 	default:
 		return basic.SizedBox{}
 	}

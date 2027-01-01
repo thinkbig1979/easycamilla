@@ -214,10 +214,16 @@ def window():
     check("filters play after the window is gone", running() and default() == VIRTUAL and null_db(play(pink), filtered(pink)) < -120)
 
 def ws(*commands):
-    from websockets.sync.client import connect
+    import asyncio, websockets
     a = open(f"/proc/{pids('camilladsp')[0]}/cmdline").read().split("\0")
-    with connect("ws://127.0.0.1:" + a[a.index("-p") + 1]) as w:
-        for c in commands: w.send(json.dumps(c)); w.recv()
+    async def talk():
+        async with websockets.connect("ws://127.0.0.1:" + a[a.index("-p") + 1]) as w:
+            for c in commands: await w.send(json.dumps(c)); await w.recv()
+    asyncio.run(talk())
+
+def refused():
+    try: ws("GetVersion")
+    except OSError: return True
 
 def healed(name, action, restarts):
     """action disturbs the sound; it must come back by itself, never through RAW."""
@@ -231,12 +237,15 @@ def recovery():
     cli("import", EXPORT, "A"); r = cli("apply", "A"); check("apply", r.returncode == 0, r.stderr)
     kill = lambda: os.kill(pids("camilladsp")[0], signal.SIGKILL)
     healed("engine crash: the filters come back", kill, 1)
-    healed("both paths opened by another program: repaired", lambda: ws({"SetFaderMute": [2, False]}), 1)
-    healed("configuration changed by another program: repaired", lambda: ws({"SetConfigValue": ["/filters/app_trim/parameters/gain", -3.0]}), 2)
+    restarts = 1
+    if status().get("open"):  # CamillaDSP could not be closed to other programs on this computer
+        healed("both paths opened by another program: repaired", lambda: ws({"SetFaderMute": [2, False]}), 1)
+        healed("configuration changed by another program: repaired", lambda: ws({"SetConfigValue": ["/filters/app_trim/parameters/gain", -3.0]}), 2); restarts = 2
+    else: check("another program cannot connect to CamillaDSP", refused())
     def unplug():
         sh("pactl", "unload-module", modules[OUT]); unplug.waiting = wait(lambda: "waiting" in status()["state"]); time.sleep(.5)
         modules[OUT] = null_sink(OUT)
-    healed("output unplugged and back: the filters come back", unplug, 2); check("status shows that it waits for the output", unplug.waiting)
+    healed("output unplugged and back: the filters come back", unplug, restarts); check("status shows that it waits for the output", unplug.waiting)
 
     volume(RAW, 100, False); raw = Recorder(RAW); p = player(np.tile(pink, (4, 1))); time.sleep(.5)
     for _ in range(4):

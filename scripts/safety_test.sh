@@ -22,8 +22,10 @@ cat > "$work/one" <<'END'
 #!/bin/sh
 # one <work> <repository> <case>
 user=tester; case "$3" in package-*) user=root ;; esac
+# By default, Docker forbids what closes CamillaDSP to other programs.
+allow=SYS_PTRACE; [ "$3" != port-cannot-be-closed ] || allow=CHOWN
 start=$(date +%s)
-timeout 100 docker run --rm --init -u $user --memory 1g --memory-swap 1g --cpus 2 --pids-limit 400 -v "$1/app:/app:ro" \
+timeout 100 docker run --rm --init -u $user --cap-add $allow --memory 1g --memory-swap 1g --cpus 2 --pids-limit 400 -v "$1/app:/app:ro" \
 	-v "$2/scripts/safety:/safety:ro" -v "$2/packaging:/packaging:ro" easycamilla-safety python3 -u /safety/cases.py "$3" > "$1/out/$3" 2>&1
 code=$?
 [ $code = 0 ] && echo "PASS  $3 ($(($(date +%s) - start)) s)" || { touch "$1/failed"; echo "FAIL  $3 (exit $code)"; }

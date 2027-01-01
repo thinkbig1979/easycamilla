@@ -20,6 +20,7 @@ EasyCamilla is an independent project. It is not part of Cavern or CamillaDSP.
 - It reads one thing: the export that Cavern QuickEQ makes for CamillaDSP.
 - The filters must have the sample rate of your audio system, usually 48 kHz. Set that in Cavern before you export.
 - It doesn't measure rooms or edit filters. Cavern does the first, and [CamillaGUI](https://github.com/HEnquist/camillagui-backend) is the tool for the second.
+- While the filters run, other programs can't control or monitor the CamillaDSP that EasyCamilla started. Where your system doesn't allow that protection, the window and `easycamilla doctor` say so.
 - Sound arrives about a tenth of a second later. You won't notice with music, but you might with video or games.
 
 ## Install

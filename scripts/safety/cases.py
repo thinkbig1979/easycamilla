@@ -531,11 +531,115 @@ def package_removal():
     check("a failure never stops the removal", r.returncode == 0 and "did not work" in r.stdout, r.stdout + r.stderr)
 
 
+def engine_port():
+    a = open(f"/proc/{pids('camilladsp')[0]}/cmdline").read().split("\0")
+    return int(a[a.index("-p") + 1])
+
+
+def other_program(*commands):
+    """Connects to CamillaDSP as any program can, and sends commands. Returns the replies, or None if it is refused."""
+    import asyncio, websockets
+
+    async def talk():
+        async with websockets.connect(f"ws://127.0.0.1:{engine_port()}", origin="https://evil.example", max_size=None) as w:
+            replies = []
+            for c in commands:
+                await w.send(json.dumps(c))
+                replies.append(await w.recv())
+            return replies
+
+    try:
+        return asyncio.run(talk())
+    except OSError:
+        return None
+
+
+FILE = {"devices": {"samplerate": 48000, "chunksize": 1024, "capture": {"type": "SignalGenerator", "channels": 2, "signal": {"type": "Sine", "freq": 440, "level": -20}},
+                    "playback": {"type": "File", "channels": 2, "filename": HOME + "/notes.txt", "format": "S16_LE"}}}
+
+
+def port_is_closed():
+    prepare(speaker=50)
+    on()
+    open(HOME + "/notes.txt", "w").write("my notes")
+    check("another program is refused", other_program("GetVersion") is None)
+    check("and cannot change the sound or write a file", other_program({"SetConfig": json.dumps(FILE)}) is None)
+    time.sleep(1.5)
+    check("the file is as it was", open(HOME + "/notes.txt").read() == "my notes")
+    out = app("status")[1]
+    check("nothing to report", "NOTE" not in out, out)
+    says("doctor", app("doctor")[1], "ok       CamillaDSP is closed to other programs")
+    first = pids("camilladsp")
+    stop("camilladsp", signal.SIGKILL)
+    check("a crash of the engine: the filters come back", wait(lambda: pids("camilladsp") and pids("camilladsp") != first and "FILTERS ON" in app("status")[1]))
+    check("closed again", other_program("GetVersion") is None)
+    says("switching works", app("toggle")[1], "BYPASSED")
+
+
+def port_cannot_be_closed():
+    prepare(speaker=50)
+    on()
+    check("control: another program gets in", other_program("GetVersion") is not None)
+    says("status says it", app("status")[1], "Other programs on this computer can control CamillaDSP", "FILTERS ON")
+    says("doctor says it", app("doctor")[1], "no       CamillaDSP is closed to other programs", "This computer is ready")
+    faders = lambda: [f["mute"] for f in json.loads(other_program("GetFaders")[0])["GetFaders"]["value"]][:3]
+    other_program({"SetFaderMute": [2, False]})
+    check("what it changes is repaired", wait(lambda: faders() == [False, False, True], 4), faders())
+
+
+def port_was_used_before_it_closed():
+    """A program that waits for the engine, and is faster than we are."""
+    prepare(speaker=50)
+
+    def intrude(times):
+        """Gets in before we do, by stopping us for a moment."""
+        seen, held = set(pids("camilladsp")), []
+        names = lambda: {int(p): open(f"/proc/{p}/comm").read().strip() for p in os.listdir("/proc") if p.isdigit() and os.path.exists(f"/proc/{p}/comm")}
+        end = time.time() + 15
+        while len(held) < times and time.time() < end:
+            try:
+                now = names()
+            except OSError:
+                continue
+            for engine in [p for p, n in now.items() if n == "camilladsp" and p not in seen]:
+                daemon = [p for p, n in now.items() if n == "easycamilla"]
+                for p in daemon:
+                    os.kill(p, signal.SIGSTOP)
+                seen.add(engine)
+                a = open(f"/proc/{engine}/cmdline").read().split("\0")
+                for _ in range(400):
+                    try:
+                        held.append(socket.create_connection(("127.0.0.1", int(a[a.index("-p") + 1])), timeout=1))
+                        break
+                    except OSError:
+                        time.sleep(0.005)
+                for p in daemon:
+                    os.kill(p, signal.SIGCONT)
+        time.sleep(3)
+        os._exit(len(held))
+
+    for times, works in ((1, True), (3, False)):
+        if (child := os.fork()) == 0:
+            intrude(times)
+        time.sleep(0.3)
+        code, out = app("-y", "apply", "room")
+        got = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        check(f"control: it was faster {times} time(s)", got == times, got)
+        if works:
+            check("the engine started again, and the filters are on", code == 0 and "FILTERS ON" in out, out)
+            check("closed to others", other_program("GetVersion") is None)
+            app("-y", "off")
+            time.sleep(0.5)
+        else:
+            check("every time: the filters stay off, with the reason", code == 1 and "another program connected" in out, out)
+            check("the sound is on its normal output", default() == "speaker", default())
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,
     start_on_a_louder_output, silence_is_explained, name_with_an_accent, matching_off_asks, waiting_for_the_output, later_mute_of_the_user,
-    surround_is_refused, unmute_while_waiting_holds, confirmation_is_for_one_figure)}
+    surround_is_refused, unmute_while_waiting_holds, confirmation_is_for_one_figure, port_is_closed, port_cannot_be_closed, port_was_used_before_it_closed)}
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
