@@ -28,16 +28,21 @@ const InputSink = "easycamilla_input"
 
 var ports = []string{"FL", "FR"}
 
+// run returns what a command prints on stdout. Messages on stderr are only in
+// the error: pactl warns there about a name with an accent, and still succeeds.
 func run(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANGUAGE=") // we read the English output
-	out, err := cmd.CombinedOutput()
-	s := strings.TrimSpace(string(out))
+	var out, message strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &message
+	err := cmd.Run()
+	s := strings.TrimSpace(out.String())
 	if err != nil {
-		return s, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, s)
+		text := strings.TrimSpace(message.String() + "\n" + s)
+		return s, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, text)
 	}
 	return s, nil
 }
@@ -513,8 +518,8 @@ func (r *Route) Connect(buffer time.Duration) error {
 			time.Sleep(buffer)
 		}
 		for {
-			out, err := run("pw-link", l[0], l[1])
-			if err == nil || strings.Contains(out, "File exists") {
+			err := link(l[0], l[1])
+			if err == nil {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -524,6 +529,15 @@ func (r *Route) Connect(buffer time.Duration) error {
 		}
 	}
 	return r.Check()
+}
+
+// link connects two ports. It is fine if they are connected already.
+func link(from, to string) error {
+	_, err := run("pw-link", from, to)
+	if err != nil && strings.Contains(err.Error(), "File exists") {
+		return nil
+	}
+	return err
 }
 
 // Check confirms that the engine has exactly the intended connections. Extra
