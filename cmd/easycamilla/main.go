@@ -544,6 +544,9 @@ func show(s daemon.Status) {
 		if s.Meanwhile != "" {
 			fmt.Println("NOTE:", s.Meanwhile)
 		}
+		if s.Held > 0 {
+			fmt.Println("NOTE:", daemon.HeldText(s.Held), "For the normal level: easycamilla start")
+		}
 		if s.Open != "" {
 			fmt.Printf("NOTE: %s (%s)\n", daemon.OpenText, s.Open)
 		}
@@ -576,6 +579,9 @@ func advice(s daemon.Status) string {
 	}
 	if muted, _ := system.Muted(s.Output); muted && s.State == session.Running {
 		return "The output is muted: turn its volume down, then unmute it in the sound settings."
+	}
+	if s.Held > 0 {
+		return daemon.HeldText(s.Held)
 	}
 	return ""
 }

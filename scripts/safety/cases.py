@@ -1165,8 +1165,84 @@ def two_text_files():
     plays("a file that includes both", -19, -11)
 
 
+def force_rate(rate):
+    sh("pw-metadata", "-n", "settings", "0", "clock.force-rate", str(rate))
+    time.sleep(0.5)
+
+
+def boost_above_24_khz():
+    """A correction at 96 kHz that is lowered by 30 dB, for a boost that 48 kHz does not have."""
+    audio.start()
+    sink("speaker", 50, audible=True)
+    prepare("speaker")
+    force_rate(96000)
+    open("/tmp/up.txt", "w").write("GraphicEQ: 20 0; 23900 0; 30000 30; 48000 30\n")
+    app("import", "/tmp/up.txt")
+    on("-y", "apply", "up")
+    tone()
+    return max(sides("speaker"))
+
+
+def same_sound(name, before, held):
+    """The filters come on by themselves, as loud as before. held: the status says so."""
+    check(f"{name}: the filters are on", wait(lambda: default() == VIRTUAL, 30))
+    time.sleep(1)
+    now, out = max(sides("speaker")), app("status")[1]
+    check(f"{name}: as loud as before", abs(now - before) < 1, f"{before:.1f} -> {now:.1f} dBFS, output {level('speaker')}")
+    check(f"{name}: the status says {'that it is held' if held else 'nothing'}", bool(re.search("kept (29|30) dB softer", out)) == held, out)
+
+
+def login_at(rate):
+    stop("easycamilla", signal.SIGTERM)
+    force_rate(rate)
+    login()
+
+
+def login_at_another_rate():
+    """An automatic start is never louder than what played last, whatever the sample rate does."""
+    before = boost_above_24_khz()
+    login_at(96000)
+    same_sound("control, the same rate", before, False)
+    login_at(0)
+    same_sound("the rate went down", before, True)
+    login_at(0)
+    same_sound("once more", before, True)
+    login_at(96000)
+    same_sound("the rate went up", before, False)
+    login_at(0)
+    same_sound("and down again", before, True)
+    says("off: the real figure", app("off", answer="n\n")[1], "about 30 dB louder")
+    code, out = app("start", answer="n\n")
+    says("start ends it, after the real figure", out, "dB louder than now")
+    check("and that is 29 or 30 dB", "about 29 dB" in out or "about 30 dB" in out, out)
+    same_sound("no answer", before, True)
+    on("-y", "start")
+    now, out = max(sides("speaker")), app("status")[1]
+    check("confirmed: the normal level", abs(now - before - 30) < 1 and "softer" not in out, f"{before:.1f} -> {now:.1f} dBFS, {out}")
+    login_at(0)
+    same_sound("the next login keeps that", now, False)
+
+
+def pipewire_restart_at_another_rate():
+    """The forced rate is gone after a restart. Also with a state of a version that stored no level."""
+    before = boost_above_24_khz()
+    audio.restart()
+    sink("speaker", 50, audible=True)  # the only output, so the default one
+    tone()
+    same_sound("a restart of PipeWire", before, True)
+    login_at(96000)
+    same_sound("back at 96 kHz", before, False)
+    stop("easycamilla", signal.SIGTERM)
+    state = json.load(open(STATE + "/active.json"))
+    check("control: the state has a level", abs(state.pop("level", 0) + 30) < 1, state)
+    json.dump(state, open(STATE + "/active.json", "w"))
+    force_rate(0)
+    login()
+    same_sound("a state without a level", before, True)
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, login_at_another_rate, pipewire_restart_at_another_rate, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

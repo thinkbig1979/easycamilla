@@ -65,6 +65,9 @@ type saved struct {
 	Off      bool   `json:"off"`    // do not start it by itself
 	Previous *Ref   `json:"previous"`
 	Problem  string `json:"problem,omitempty"` // why the last session ended
+	// Level is what the filters played last, as loaded.level. An automatic start
+	// is not louder. Empty: of a version that did not store it.
+	Level *float64 `json:"level,omitempty"`
 }
 
 // Protocol is the version of Request and Response. Raise it with each change
@@ -111,6 +114,8 @@ type Status struct {
 	Louder     float64 `json:"louder"` // dB that the sound gains without the filters
 	NoMatch    bool    `json:"no_match"`
 	Offset     float64 `json:"offset"`
+	// Held is by how many dB the filters are softer than they would be, see hold.
+	Held float64 `json:"held,omitempty"`
 	// Silent explains why there is no sound while the filters are off, and what
 	// to do. Fix is the request that solves it: start, or restore.
 	Silent string `json:"silent,omitempty"`
@@ -180,11 +185,31 @@ func writeJSON(path string, v any) error {
 type loaded struct {
 	ref      Ref
 	profile  *importer.Profile
-	analysis analysis.Result
+	analysis analysis.Result // with the hold in its Attenuation
+	held     float64         // dB, see hold
 }
 
 // level is the loudness of the filtered path relative to the original sound.
 func (l *loaded) level() float64 { return l.analysis.Trim + l.analysis.Attenuation }
+
+// hold keeps an automatic start as loud as the filters were the last time: at
+// another sample rate they can need less headroom, and there is nobody to ask.
+// It is extra attenuation, so it counts wherever a level counts. It lasts until
+// the user applies a profile.
+func (d *daemon) hold(next *loaded) {
+	if d.saved.Level == nil {
+		return
+	}
+	if up := next.level() - *d.saved.Level; up > tolerance {
+		next.analysis.Attenuation -= up
+		next.held = up
+	}
+}
+
+// HeldText explains Status.Held.
+func HeldText(db float64) string {
+	return fmt.Sprintf("The sound is kept %.0f dB softer. At this sample rate the filters would be louder than the last time, and they came on by themselves.", db)
+}
 
 type daemon struct {
 	dirs     Dirs
@@ -442,12 +467,13 @@ func (d *daemon) start() {
 			return
 		}
 		// As in applyAside: requests are answered while it loads, and win.
-		wish, ref, rate := d.wishes, *d.saved.Active, d.rate()
-		d.mu.Unlock()
-		next, err := load(d.lib, ref, rate)
-		d.mu.Lock()
+		wish := d.wishes
+		next, err := d.loadAside(*d.saved.Active)
 		if d.wishes != wish || d.sess != nil || d.starting.IsZero() {
 			return // the next round looks again, if it is still wanted
+		}
+		if err == nil && d.saved.Level == nil {
+			err = errors.New("it is not known how loud the filters were the last time")
 		}
 		if err == nil {
 			_, err = d.use(next, nil, true)
@@ -545,7 +571,7 @@ func (d *daemon) status() Status {
 	if d.active != nil {
 		s.Profile, s.Name = &d.active.ref, d.active.profile.Name
 		s.BypassGain = generator.BypassGain(d.active.analysis, d.options(d.settings))
-		s.Louder = -d.active.level()
+		s.Louder, s.Held = -d.active.level(), d.active.held
 	}
 	return s.explained()
 }
@@ -617,6 +643,36 @@ func load(lib *library.Library, ref Ref, rate int) (*loaded, error) {
 	return &loaded{ref: ref, profile: p, analysis: analysis.Analyse(p)}, nil
 }
 
+// atImport is load for the sample rate of the import.
+func atImport(lib *library.Library, ref Ref) (*loaded, error) {
+	p, _, err := lib.Load(ref.ID, ref.Version)
+	if err != nil {
+		return nil, err
+	}
+	return &loaded{ref: ref, profile: p, analysis: analysis.Analyse(p)}, nil
+}
+
+// loadAside is load without d.mu, which is held before and after it. If it is
+// not stored how loud the last profile was, that is calculated too: a version
+// that did not store it could only play at the rate of the import.
+func (d *daemon) loadAside(ref Ref) (*loaded, error) {
+	rate, last := d.rate(), d.saved
+	d.mu.Unlock()
+	next, err := load(d.lib, ref, rate)
+	var level *float64
+	if err == nil && last.Active != nil && last.Level == nil {
+		if l, err := atImport(d.lib, *last.Active); err == nil {
+			v := l.level()
+			level = &v
+		}
+	}
+	d.mu.Lock()
+	if d.saved.Level == nil && d.saved.Active == last.Active {
+		d.saved.Level = level
+	}
+	return next, err
+}
+
 // rate is that of the running filters, zero if there are none.
 func (d *daemon) rate() int {
 	if d.active == nil {
@@ -631,11 +687,9 @@ func (d *daemon) applyAside(ref Ref, confirmed *Louder) (Response, error) {
 	if d.ending {
 		return Response{}, errors.New("the background process is ending. Try again")
 	}
-	wish, rate := d.wishes, d.rate()
+	wish := d.wishes
 	d.loading++
-	d.mu.Unlock()
-	next, err := load(d.lib, ref, rate)
-	d.mu.Lock()
+	next, err := d.loadAside(ref)
 	d.loading--
 	d.collect()
 	if d.ending {
@@ -656,11 +710,21 @@ func (d *daemon) use(next *loaded, confirmed *Louder, auto bool) (r Response, er
 	if d.sess != nil && next.profile.Rate != d.active.profile.Rate {
 		return r, fmt.Errorf("%s is for %d Hz, the filters run at %d Hz", name, next.profile.Rate, d.active.profile.Rate)
 	}
+	if auto {
+		d.hold(next)
+	}
 	settings := d.settings
 	jump, need, question := d.jump(next, settings), Louder{}, ""
 	if d.sess != nil {
 		if up := next.level() - d.active.level(); up > loudnessStep {
 			need.Sound, question = up, fmt.Sprintf("%s is about %.0f dB louder than the current profile.", name, up)
+			if next.ref == d.active.ref { // it was held
+				question = fmt.Sprintf("%s will be about %.0f dB louder than now.", name, up)
+			}
+		}
+	} else if !auto && d.saved.Level != nil {
+		if up := next.level() - *d.saved.Level; up > loudnessStep && d.silentSince() {
+			need.Sound, question = up, fmt.Sprintf("%s is about %.0f dB louder than the filters were the last time.", name, up)
 		}
 	}
 	if jump > settings.BypassLouder+tolerance {
@@ -685,34 +749,73 @@ func (d *daemon) use(next *loaded, confirmed *Louder, auto bool) (r Response, er
 	if err != nil {
 		return r, err
 	}
-	if d.sess == nil {
-		d.sess, err = session.Start(session.Options{Engine: d.dirs.engine(d.settings), Output: d.settings.Output, AllowVirtual: d.settings.AllowVirtual,
-			Buffer: time.Duration(d.settings.BufferMs) * time.Millisecond, Rate: next.profile.Rate, Auto: auto}, config)
-		if err != nil {
-			d.sess = nil
-			return r, err
-		}
-	} else {
-		if err := d.sess.Apply(config, false); err != nil {
+	return r, d.play(next, auto, func() error {
+		if d.sess == nil {
+			d.sess, err = session.Start(session.Options{Engine: d.dirs.engine(d.settings), Output: d.settings.Output, AllowVirtual: d.settings.AllowVirtual,
+				Buffer: time.Duration(d.settings.BufferMs) * time.Millisecond, Rate: next.profile.Rate, Auto: auto}, config)
+			if err != nil {
+				d.sess = nil
+				return err
+			}
+		} else if err := d.sess.Apply(config, false); err != nil {
 			d.collect()
-			return r, err
+			return err
+		}
+		if settings.Output == "" {
+			// Remember the device: after a reboot the default can be another one.
+			settings.Output = d.sess.Status().Output
+		}
+		return nil
+	}, func() error {
+		if settings == d.settings {
+			return nil
+		}
+		d.settings = settings
+		return writeJSON(d.dirs.settings(), settings)
+	})
+}
+
+// play makes the sound of a profile, and remembers it. If the process dies at
+// any moment, the lower one of the old and the new level is stored: a level is a
+// limit for every profile, so it does not matter which of the two is stored then.
+// after runs once the sound is there.
+func (d *daemon) play(next *loaded, auto bool, sound func() error, after ...func() error) error {
+	old, level := d.saved.Level, next.level()
+	if auto && old != nil {
+		level = min(level, *old) // within the tolerance, it must not creep up
+	}
+	if old != nil && level < *old {
+		d.saved.Level = &level
+		if err := writeJSON(d.dirs.saved(), d.saved); err != nil {
+			d.saved.Level = old
+			return err
 		}
 	}
-	if settings.Output == "" {
-		// Remember the device: after a reboot the default can be another one.
-		settings.Output = d.sess.Status().Output
-	}
-	if settings != d.settings {
-		d.settings = settings
-		err = writeJSON(d.dirs.settings(), settings)
+	if err := sound(); err != nil {
+		if d.saved.Level != old {
+			d.saved.Level = old
+			err = errors.Join(err, writeJSON(d.dirs.saved(), d.saved))
+		}
+		return err
 	}
 	d.active = next
 	if old := d.saved.Active; old != nil && *old != next.ref {
 		d.saved.Previous = old
 	}
-	d.saved.Active, d.saved.Off, d.saved.Problem = &next.ref, false, ""
+	d.saved.Active, d.saved.Level, d.saved.Off, d.saved.Problem = &next.ref, &level, false, ""
 	d.settled()
-	return r, errors.Join(err, writeJSON(d.dirs.saved(), d.saved))
+	var err error
+	for _, f := range after {
+		err = errors.Join(err, f())
+	}
+	return errors.Join(err, writeJSON(d.dirs.saved(), d.saved))
+}
+
+// silentSince reports whether the filters are the last thing that players were
+// heard through: an automatic start waits, or we muted the output.
+func (d *daemon) silentSince() bool {
+	why, _ := system.FindSilence()
+	return !d.starting.IsZero() || why != system.Silence{}
 }
 
 // jump is how much louder bypass is than with matched loudness, in dB.
@@ -757,8 +860,8 @@ func (d *daemon) set(q Request) (r Response, err error) {
 	// one, the first profile asks.
 	profile := d.active
 	if profile == nil && d.saved.Active != nil {
-		if p, _, err := d.lib.Load(d.saved.Active.ID, d.saved.Active.Version); err == nil {
-			profile = &loaded{profile: p, analysis: analysis.Analyse(p)}
+		if l, err := atImport(d.lib, *d.saved.Active); err == nil {
+			profile = l
 		}
 	}
 	next.BypassLouder = 0

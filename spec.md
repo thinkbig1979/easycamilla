@@ -302,7 +302,13 @@ The previous profile stays one click away.
 4. **A mute by the app** is lifted when the filters are on again. Once the user unmutes the output, a later mute is theirs and stays. The app notices this while it runs, its window is open, or a command is used.
 5. **A volume or mute that the output refuses** is tried again every second, and shown until it works.
 
-6. **The volume counts once.** It is on the device. The virtual output must not apply it too, which PipeWire does by default: the sound would be softer than the app knows, and turning off louder than the question says. The app turns that off, reads it back, and does not start if it is still on.
+6. **An automatic start is never louder than what the filters played last.** At another sample rate, a correction can need less headroom, and then everything gets louder: a boost above 24 kHz exists at 96 kHz, and not at 48 kHz. The app stores the level that really played with the last profile. If an automatic start would be more than 1 dB louder, both paths are lowered by the difference, so loudness matching stays right. The window and `easycamilla status` say so, with a way to end it.
+   - It lasts over further automatic starts, and ends when the user applies a profile. From a sound that is held softer, that is louder, so it asks, with the real figure.
+   - An automatic start never raises the stored level, also not within that 1 dB.
+   - While an automatic start waits, or after the app muted the output, the filters were the last thing heard. Then applying a profile compares with that level too.
+   - A lower level is stored before the sound starts, a higher one after it. So after a crash the lower one counts.
+   - A version that stored no level could only play at the rate of the import, so the level at that rate counts.
+7. **The volume counts once.** It is on the device. The virtual output must not apply it too, which PipeWire does by default: the sound would be softer than the app knows, and turning off louder than the question says. The app turns that off, reads it back, and does not start if it is still on.
 
 A change to a profile that is up to 3 dB louder needs no confirmation. `scripts/safety_test.sh` records the sound at 50% and 30% volume, and compares it with the figure in the question.
 
