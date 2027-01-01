@@ -33,6 +33,7 @@ func New() (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	system.CheckMuted() // the user may have unmuted the output since the last time
 	lib, err := library.Open(dirs.Profiles())
 	return &Client{lib, dirs}, err
 }
@@ -59,6 +60,39 @@ func (c *Client) Remove(id string) error {
 		return err
 	}
 	return c.Library.Remove(id)
+}
+
+// Restore gives players the normal output again after a crash. It returns the
+// output if that is muted.
+func (c *Client) Restore() (muted string, err error) { return system.Restore() }
+
+// Leave prepares for the removal of the program. Players are on their normal
+// output again, muted if that is louder than it was, and nothing of us runs or
+// starts any more. It does not start a background process for this.
+func (c *Client) Leave() (muted string, err error) {
+	r, err := daemon.Call(c.Dirs, daemon.Request{Op: "leave"})
+	for end := time.Now().Add(5 * time.Second); err == nil && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		_, err = daemon.Call(c.Dirs, daemon.Request{Op: "status"}) // until it has ended
+	}
+	if err == nil {
+		return r.Muted, errors.New("the background process does not stop")
+	} else if !errors.Is(err, daemon.ErrNotRunning) {
+		return r.Muted, err
+	}
+	if muted = r.Muted; system.FindSilence().Stuck {
+		if muted, err = system.Restore(); err != nil {
+			return muted, err
+		}
+	}
+	if muted == "" {
+		muted = system.FindSilence().Muted // since the last logout
+	}
+	if c.Autostart() && c.SetAutostart(false) != nil {
+		// Without systemd, or without a session: the files are all there is.
+		_ = os.Remove(filepath.Join(filepath.Dir(c.unitPath()), "default.target.wants", unit))
+		_ = os.Remove(c.unitPath())
+	}
+	return muted, nil
 }
 
 // CanRemove refuses the active profile.

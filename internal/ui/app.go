@@ -37,6 +37,7 @@ type Backend interface {
 	Call(daemon.Request) (daemon.Response, error)
 	Outputs() ([]system.Output, error)
 	TestTone(right bool) error
+	Restore() (muted string, err error)
 
 	List() ([]library.Entry, error)
 	Check(path string) (client.Preview, error)
@@ -206,9 +207,7 @@ func (s *appState) call(busy string, q daemon.Request, done func()) {
 	var r daemon.Response
 	s.background(busy, func() (err error) { r, err = s.app.Backend.Call(q); return err }, func() {
 		if r.Confirm == "" {
-			if r.Muted != "" {
-				overlay.ShowToast(s.Context(), overlay.Toast{Message: Main{State: s.view}.output(r.Muted) + " is muted. Turn the volume down, then unmute it.", Duration: 10 * time.Second})
-			}
+			s.muted(r.Muted)
 			if done != nil {
 				done()
 			}
@@ -217,10 +216,23 @@ func (s *appState) call(busy string, q daemon.Request, done func()) {
 		s.dialog(func(dismiss func()) overlay.Dialog {
 			return overlay.Dialog{Title: "This gets louder", Message: r.Confirm + " Turn the volume down first.", Width: 400, Actions: []gowaku.Widget{
 				button("Cancel", control.ButtonNormal, dismiss),
-				button("Continue", control.ButtonPrimary, then(dismiss, func() { q.Louder = true; s.call(busy, q, done) })),
+				button("Continue", control.ButtonPrimary, then(dismiss, func() { q.Confirmed = &r.Louder; s.call(busy, q, done) })),
 			}}
 		})
 	})
+}
+
+// muted tells that an output was muted for safety.
+func (s *appState) muted(name string) {
+	if name != "" {
+		overlay.ShowToast(s.Context(), overlay.Toast{Message: Main{State: s.view}.output(name) + " is muted. Turn the volume down, then unmute it.", Duration: 10 * time.Second})
+	}
+}
+
+// restore gives players their normal output back after a crash.
+func (s *appState) restore() {
+	muted := ""
+	s.background("Restoring", func() (err error) { muted, err = s.app.Backend.Restore(); return err }, func() { s.muted(muted) })
 }
 
 func (s *appState) apply(id string) {
@@ -423,7 +435,7 @@ func (c *outputChoiceState) Build(ctx gowaku.BuildContext) gowaku.Widget {
 	for _, o := range s.view.Outputs {
 		l := o.Label
 		if !o.Stereo {
-			l += " (no left and right channel)"
+			l += " (" + o.Unfit() + ")"
 		}
 		options = append(options, control.RadioOption[string]{Value: o.Name, Label: l, Disabled: !o.Stereo})
 		muted = muted || o.Name == current && o.Muted
@@ -567,6 +579,7 @@ func (s *appState) Build(gowaku.BuildContext) gowaku.Widget {
 		a.Start = func() { s.call("Starting", daemon.Request{Op: "start"}, nil) }
 		a.Off = func() { s.call("", daemon.Request{Op: "off"}, nil) }
 		a.Output = s.output
+		a.Restore = s.restore
 	}
 	return Main{State: s.view, Actions: a}
 }

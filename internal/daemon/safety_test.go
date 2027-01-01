@@ -1,0 +1,179 @@
+package daemon
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"easycamilla/internal/fakeaudio"
+	"easycamilla/internal/library"
+	"easycamilla/internal/session"
+)
+
+func TestMain(m *testing.M) { fakeaudio.Main(m) }
+
+// export writes a Cavern export of one tap per channel, so a plain gain.
+func export(t *testing.T, gain float32) string {
+	t.Helper()
+	dir := t.TempDir()
+	var b bytes.Buffer
+	b.WriteString("RIFF\x28\x00\x00\x00WAVEfmt ")
+	for _, x := range []any{uint32(16), uint16(3), uint16(1), uint32(48000), uint32(48000 * 4), uint16(4), uint16(32)} {
+		_ = binary.Write(&b, binary.LittleEndian, x)
+	}
+	b.WriteString("data\x04\x00\x00\x00")
+	_ = binary.Write(&b, binary.LittleEndian, gain)
+	yml := "filters:\n"
+	for _, c := range []string{"FL", "FR"} {
+		yml += "  " + c + ":\n    type: Conv\n    parameters: {type: Wav, filename: " + c + ".wav}\n"
+		if err := os.WriteFile(filepath.Join(dir, c+".wav"), b.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yml += "pipeline:\n  - {type: Filter, channel: 0, names: [FL]}\n  - {type: Filter, channel: 1, names: [FR]}\n"
+	if err := os.WriteFile(filepath.Join(dir, "x.yml"), []byte(yml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// newDaemon has the profiles soft (-20 dB) and medium (-6 dB), and no engine.
+func newDaemon(t *testing.T) *daemon {
+	t.Helper()
+	dir := t.TempDir()
+	d := &daemon{dirs: Dirs{State: filepath.Join(os.Getenv("XDG_STATE_HOME"), "easycamilla"), Config: dir, Data: dir}}
+	d.settings = Settings{RampMs: 40, BufferMs: 80, Output: "speaker", Engine: "/nonexistent/camilladsp"}
+	var err error
+	if err = os.MkdirAll(d.dirs.State, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if d.lib, err = library.Open(d.dirs.Profiles()); err != nil {
+		t.Fatal(err)
+	}
+	for name, gain := range map[string]float32{"soft": .1, "medium": .5} {
+		if _, err := d.lib.Import(export(t, gain), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return d
+}
+
+func TestTurningMatchingOffAsksWhileTheFiltersAreOff(t *testing.T) {
+	fakeaudio.New(t)
+	d := newDaemon(t)
+	d.saved.Active = &Ref{"medium", 1}
+	off := true
+	r, err := d.set(Request{NoMatch: &off})
+	if err != nil || !strings.Contains(r.Confirm, "6.0 dB louder") || d.settings.NoMatch {
+		t.Fatalf("no question: %+v, %v", r, err)
+	}
+	if r, err = d.set(Request{NoMatch: &off, Confirmed: &r.Louder}); err != nil || r.Confirm != "" || !d.settings.NoMatch {
+		t.Fatalf("confirmed: %+v, %v", r, err)
+	}
+	// The same profile is fine now. One with a larger jump asks again.
+	if r, _ = d.apply(Ref{"medium", 1}, nil, false); r.Confirm != "" {
+		t.Errorf("asks for a jump that is confirmed: %s", r.Confirm)
+	}
+	r, _ = d.apply(Ref{"soft", 1}, nil, false)
+	if !strings.Contains(r.Confirm, "20.0 dB louder") {
+		t.Errorf("a larger jump: %+v", r)
+	}
+	if r, _ = d.apply(Ref{"soft", 1}, &r.Louder, false); r.Confirm != "" {
+		t.Errorf("confirmed, and asks again: %s", r.Confirm)
+	}
+	// After login there is nobody to ask: matching is on again.
+	if _, _ = d.apply(Ref{"soft", 1}, nil, true); d.settings.NoMatch {
+		t.Error("an automatic start uses a jump that nobody confirmed")
+	}
+}
+
+func TestRaisingTheBypassLevelAsks(t *testing.T) {
+	fakeaudio.New(t)
+	d := newDaemon(t)
+	d.saved.Active, d.settings.Offset = &Ref{"medium", 1}, -3
+	zero := 0.0
+	if r, err := d.set(Request{Offset: &zero}); err != nil || !strings.Contains(r.Confirm, "3.0 dB louder") {
+		t.Errorf("%+v, %v", r, err)
+	}
+}
+
+func TestConfirmationIsForOneFigure(t *testing.T) {
+	need := Louder{Sound: 36}
+	for name, c := range map[string]struct {
+		confirmed *Louder
+		asks      bool
+	}{"none": {nil, true}, "10 dB": {&Louder{Sound: 10}, true}, "35.5 dB": {&Louder{Sound: 35.5}, false}, "another question": {&Louder{Bypass: 40}, true}} {
+		if r := need.ask("x", c.confirmed); (r.Confirm != "") != c.asks || c.asks && r.Louder != need {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	if r := (Louder{}).ask("x", nil); r.Confirm != "" {
+		t.Error("asks for nothing")
+	}
+}
+
+func TestOffCountsTheDevice(t *testing.T) {
+	for name, c := range map[string]struct {
+		filters, device float64
+		want            string
+	}{"filters": {10, 0, "Without the filters, sound will be about 10 dB louder."},
+		"both":               {10, 31, "The sound goes back to another output, without the filters. It will be about 41 dB louder."},
+		"device only":        {0.2, 18, "about 18 dB louder"},
+		"softer device":      {10, -18, ""},
+		"almost the same":    {0.5, 0, ""},
+		"softer, but louder": {10, -5, "about 5 dB louder"}} {
+		if r := askOff(c.filters, c.device, nil); !strings.Contains(r.Confirm, c.want) || (c.want == "") != (r.Confirm == "") {
+			t.Errorf("%s: %q", name, r.Confirm)
+		}
+	}
+}
+
+// After login, while the output is not connected.
+func TestWaitingForTheOutput(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("other", 50, false)
+	d := newDaemon(t)
+	d.saved.Active, d.starting = &Ref{"soft", 1}, time.Now().Add(-time.Hour)
+	// No profile is read as long as there is no output: it costs 5% of a core.
+	if err := os.Rename(d.dirs.Profiles()+"/soft/v1", d.dirs.Profiles()+"/soft/away"); err != nil {
+		t.Fatal(err)
+	}
+	d.start()
+	s := d.status()
+	if s.State != session.Waiting || !strings.Contains(s.Problem, "not connected") {
+		t.Errorf("%+v", s)
+	}
+	if s.Profile == nil || s.Profile.ID != "soft" || s.Name != "soft" {
+		t.Errorf("the profile that waits is not reported: %+v %q", s.Profile, s.Name)
+	}
+}
+
+func TestSilenceWhileOffIsReported(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("speaker", 50, true)
+	d := newDaemon(t)
+	check := func(when, text, fix string) {
+		t.Helper()
+		for name, s := range map[string]Status{"no daemon": OfflineStatus(d.dirs), "idle daemon": d.status()} {
+			if !strings.Contains(s.Silent, text) || (text == "") != (s.Silent == "") || s.Fix != fix {
+				t.Errorf("%s, %s: %q, %q", when, name, s.Silent, s.Fix)
+			}
+		}
+	}
+	check("muted by the user", "", "")
+	if err := os.WriteFile(filepath.Join(d.dirs.State, "muted-output"), []byte("speaker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("muted by us", "speaker is muted for safety", "start")
+	a.Set("speaker", 50, false)
+	check("unmuted by the user", "", "")
+	a.Set("speaker", 50, true)
+	check("muted again by the user", "", "")
+	a.Sink("easycamilla_input", 50, false)
+	a.Change(func(f *fakeaudio.State) { f.Default = "easycamilla_input" })
+	check("killed", "background process was stopped", "restore")
+}

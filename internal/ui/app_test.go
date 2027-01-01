@@ -24,8 +24,9 @@ type fake struct {
 	status   daemon.Status
 	list     []library.Entry
 	log      []string
-	confirm  string // question of the next request without Louder
-	fail     error  // of every request
+	confirm  string // question of the next requests, until this figure is confirmed
+	louder   float64
+	fail     error // of every request
 	noEngine bool
 	auto     bool
 	preview  client.Preview
@@ -35,7 +36,12 @@ func (f *fake) add(format string, a ...any) { f.log = append(f.log, fmt.Sprintf(
 
 func (f *fake) Status() (daemon.Status, error) { return f.status, nil }
 func (f *fake) Outputs() ([]system.Output, error) {
-	return []system.Output{{Name: "a__Speaker__sink", Label: "Speaker", Stereo: true}, {Name: "pro", Label: "Studio interface"}, {Name: "usb", Label: "USB DAC", Stereo: true, Muted: true}}, nil
+	return []system.Output{{Name: "a__Speaker__sink", Label: "Speaker", Stereo: true}, {Name: "pro", Label: "Studio interface"}, {Name: "51", Label: "Surround", Channels: 6}, {Name: "usb", Label: "USB DAC", Stereo: true, Muted: true}}, nil
+}
+func (f *fake) Restore() (string, error) {
+	f.add("restore")
+	f.status.Silent, f.status.Fix = "", ""
+	return "a__Speaker__sink", nil
 }
 func (f *fake) TestTone(right bool) error      { f.add("tone right=%v", right); return nil }
 func (f *fake) List() ([]library.Entry, error) { return slices.Clone(f.list), nil }
@@ -43,8 +49,8 @@ func (f *fake) Call(q daemon.Request) (daemon.Response, error) {
 	if f.fail != nil {
 		return daemon.Response{}, f.fail
 	}
-	if f.confirm != "" && !q.Louder {
-		return daemon.Response{Confirm: f.confirm}, nil
+	if f.confirm != "" && (q.Confirmed == nil || q.Confirmed.Sound != f.louder) {
+		return daemon.Response{Confirm: f.confirm, Louder: daemon.Louder{Sound: f.louder}}, nil
 	}
 	f.confirm = ""
 	if q.Output != nil {
@@ -171,13 +177,19 @@ func TestLouderAsksFirst(t *testing.T) {
 	_, _ = f.Call(daemon.Request{Op: "apply", Profile: daemon.Ref{ID: "a"}})
 	f.log = nil
 	tt := start(t, f)
-	f.confirm = "Without the filters, sound will be about 10 dB louder."
+	f.confirm, f.louder = "Without the filters, sound will be about 10 dB louder.", 10
 	tap(tt, "Turn off")
 	sees(t, tt, "10 dB louder", "Turn the volume down first")
 	shot(tt, "louder")
 	tap(tt, "Cancel")
 	f.expect(t)
-	tap(tt, "Turn off", "Continue")
+	// Somebody changes the filters while the question is open.
+	tap(tt, "Turn off")
+	f.confirm, f.louder = "Without the filters, sound will be about 36 dB louder.", 36
+	tap(tt, "Continue")
+	f.expect(t)
+	sees(t, tt, "36 dB louder")
+	tap(tt, "Continue")
 	f.expect(t, "off ")
 	sees(t, tt, "Last used: Profile a")
 	tap(tt, "Turn on")
@@ -228,10 +240,23 @@ func TestChooseAndTestTheOutput(t *testing.T) {
 	tap(tt, "USB DAC")
 	f.expect(t, "output usb")
 	sees(t, tt, "This output is muted")
-	tap(tt, "Studio interface (no left and right channel)")
+	tap(tt, "Studio interface (no left and right channel)", "Surround (6 channels, needs a stereo profile)")
 	f.expect(t)
 	tap(tt, "Close")
 	sees(t, tt, "Output: USB DAC")
+}
+
+func TestSilenceHasAWayOut(t *testing.T) {
+	f := &fake{list: profiles("a")}
+	f.status = daemon.Status{Status: session.Status{State: session.Stopped}, Last: &daemon.Ref{ID: "a"}, Silent: "There is no sound, because x.", Fix: "restore"}
+	tt := start(t, f)
+	sees(t, tt, "There is no sound, because x.")
+	tap(tt, "Restore")
+	f.expect(t, "restore")
+	sees(t, tt, "Speaker is muted. Turn the volume down, then unmute it.")
+	if strings.Contains(tt.Dump(), "There is no sound") {
+		t.Error("the notice stays")
+	}
 }
 
 func TestSetupInstallsCamillaDSP(t *testing.T) {

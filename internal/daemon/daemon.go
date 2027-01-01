@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -36,6 +37,8 @@ type Settings struct {
 	RampMs   float64 `json:"ramp_ms,omitempty"`   // fade when switching, default 40
 	BufferMs int     `json:"buffer_ms,omitempty"` // playback reserve, default 80
 	Engine   string  `json:"engine,omitempty"`    // default: our own download, then PATH
+	// BypassLouder is the jump in dB to bypass that the user confirmed.
+	BypassLouder float64 `json:"bypass_louder,omitempty"`
 
 	AllowVirtual bool `json:"allow_virtual,omitempty"` // for tests
 }
@@ -65,14 +68,32 @@ type saved struct {
 }
 
 type Request struct {
-	Op      string      `json:"op"` // status, apply, start, undo, switch, set, off
+	Op      string      `json:"op"` // status, apply, start, undo, switch, set, off, leave
 	Profile Ref         `json:"profile"`
 	Path    engine.Path `json:"path"`
 	NoMatch *bool       `json:"no_match"`
 	Offset  *float64    `json:"offset"`
 	Output  *string     `json:"output"`
-	// Louder confirms a change that makes the sound louder.
-	Louder bool `json:"louder"`
+	// Confirmed is what the user agreed to: the Louder of the question.
+	Confirmed *Louder `json:"confirmed"`
+}
+
+// Louder is by how many dB something gets louder.
+type Louder struct {
+	Sound  float64 `json:"sound"`
+	Bypass float64 `json:"bypass"`
+}
+
+// tolerance in dB: more than this above the confirmed figure asks again.
+const tolerance = 1
+
+// ask returns a question, unless nothing gets louder or the user agreed to
+// this figure. Another client can change the filters while a question is open.
+func (l Louder) ask(question string, confirmed *Louder) Response {
+	if l == (Louder{}) || confirmed != nil && l.Sound <= confirmed.Sound+tolerance && l.Bypass <= confirmed.Bypass+tolerance {
+		return Response{}
+	}
+	return Response{Confirm: question, Louder: l}
 }
 
 type Status struct {
@@ -85,12 +106,17 @@ type Status struct {
 	Louder     float64 `json:"louder"` // dB that the sound gains without the filters
 	NoMatch    bool    `json:"no_match"`
 	Offset     float64 `json:"offset"`
+	// Silent explains why there is no sound while the filters are off, and what
+	// to do. Fix is the request that solves it: start, or restore.
+	Silent string `json:"silent,omitempty"`
+	Fix    string `json:"fix,omitempty"`
 }
 
 type Response struct {
 	Error string `json:"error,omitempty"`
-	// Confirm is a question: repeat the request with Louder set.
+	// Confirm is a question: repeat the request with Louder as Confirmed.
 	Confirm string `json:"confirm,omitempty"`
+	Louder  Louder `json:"louder"`
 	// Muted is the output that was muted for safety.
 	Muted  string `json:"muted,omitempty"`
 	Status Status `json:"status"`
@@ -159,7 +185,18 @@ type daemon struct {
 	saved    saved
 	sess     *session.Session
 	active   *loaded
-	starting time.Time // start the last profile, trying since then; zero: no
+	starting time.Time     // start the last profile, trying since then; zero: no
+	guard    *system.Guard // while the filters are gone by a restart of PipeWire
+	leaving  bool          // the program is being removed
+}
+
+// settled ends the attempts to start: it worked, or nobody wants it any more.
+func (d *daemon) settled() {
+	d.starting = time.Time{}
+	if d.guard != nil {
+		d.guard.Stop()
+		d.guard = nil
+	}
 }
 
 // Doctor checks the computer with the engine and output from the settings.
@@ -203,7 +240,19 @@ func OfflineStatus(d Dirs) Status {
 	var c Settings
 	var s saved
 	_, _ = readJSON(d.settings(), &c), readJSON(d.saved(), &s)
-	return Status{Status: session.Status{State: session.Stopped, Problem: s.Problem, Output: c.Output}, Last: s.Active, Previous: s.Previous, NoMatch: c.NoMatch, Offset: c.Offset}
+	return Status{Status: session.Status{State: session.Stopped, Problem: s.Problem, Output: c.Output}, Last: s.Active, Previous: s.Previous, NoMatch: c.NoMatch, Offset: c.Offset}.explained()
+}
+
+// explained adds why there is no sound, if that is our doing.
+func (s Status) explained() Status {
+	switch why := system.FindSilence(); {
+	case s.State != session.Stopped:
+	case why.Stuck:
+		s.Silent, s.Fix = "There is no sound, because the background process was stopped. Turn the filters on again, or restore the normal sound: it comes back muted, because it can be much louder.", "restore"
+	case why.Muted != "":
+		s.Silent, s.Fix = why.Muted+" is muted for safety, because sound without the filters can be much louder. Turn the filters on again, or turn the volume down and unmute it in the sound settings.", "start"
+	}
+	return s
 }
 
 const idleTime = 30 * time.Second
@@ -277,7 +326,19 @@ func Run(ctx context.Context, dirs Dirs) error {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
+		var ended <-chan struct{}
+		d.mu.Lock()
+		if d.sess != nil {
+			ended = d.sess.Done()
+		}
+		d.mu.Unlock()
 		select {
+		case <-ended:
+			// At once: after a restart of PipeWire, players have no filters now.
+			d.mu.Lock()
+			d.collect()
+			d.start()
+			d.mu.Unlock()
 		case <-ctx.Done():
 			d.mu.Lock()
 			defer d.mu.Unlock()
@@ -289,6 +350,12 @@ func Run(ctx context.Context, dirs Dirs) error {
 			return nil
 		case <-requests:
 			idle = time.Now()
+			d.mu.Lock()
+			leaving := d.leaving
+			d.mu.Unlock()
+			if leaving {
+				return nil
+			}
 		case <-tick.C:
 			d.mu.Lock()
 			d.collect()
@@ -315,7 +382,15 @@ func (d *daemon) start() {
 		return
 	}
 	if d.sess == nil {
-		_, err := d.apply(*d.saved.Active, true, true)
+		// Before the profile is read, because that takes time and this can last.
+		if out := d.settings.Output; out != "" {
+			if ok, err := system.Present(out); err == nil && !ok {
+				d.saved.Problem = fmt.Sprintf("output %q: %v", out, system.ErrNoOutput)
+				d.starting = time.Now()
+				return
+			}
+		}
+		_, err := d.apply(*d.saved.Active, nil, true)
 		if errors.Is(err, system.ErrNoOutput) {
 			d.saved.Problem = err.Error()
 			return
@@ -325,7 +400,7 @@ func (d *daemon) start() {
 			d.problem(err)
 		}
 	}
-	d.starting = time.Time{}
+	d.settled()
 }
 
 func (d *daemon) problem(err error) {
@@ -348,6 +423,9 @@ func (d *daemon) collect() {
 		if errors.Is(err, session.ErrRouteLost) {
 			d.problem(err)
 			d.starting = time.Now()
+			if d.guard == nil {
+				d.guard = system.StartGuard()
+			}
 			return
 		}
 		if muted != "" {
@@ -388,14 +466,20 @@ func (d *daemon) status() Status {
 		s.Output = d.settings.Output
 	}
 	if d.sess == nil && !d.starting.IsZero() {
-		s.State, s.Output = session.Waiting, d.settings.Output
+		s.State, s.Output, s.Profile = session.Waiting, d.settings.Output, d.saved.Active
+		list, _ := d.lib.List()
+		for _, e := range list {
+			if e.ID == s.Profile.ID {
+				s.Name = e.Name
+			}
+		}
 	}
 	if d.active != nil {
 		s.Profile, s.Name = &d.active.ref, d.active.profile.Name
 		s.BypassGain = generator.BypassGain(d.active.analysis, d.options(d.settings))
 		s.Louder = -d.active.level()
 	}
-	return s
+	return s.explained()
 }
 
 func (d *daemon) options(s Settings) generator.Options {
@@ -407,17 +491,17 @@ func (d *daemon) handle(q Request) (Response, error) {
 	case "status":
 		return Response{}, nil
 	case "apply":
-		return d.apply(q.Profile, q.Louder, false)
+		return d.apply(q.Profile, q.Confirmed, false)
 	case "start":
 		if d.saved.Active == nil {
 			return Response{}, errors.New("no profile was used yet")
 		}
-		return d.apply(*d.saved.Active, q.Louder, false)
+		return d.apply(*d.saved.Active, q.Confirmed, false)
 	case "undo":
 		if d.saved.Previous == nil {
 			return Response{}, errors.New("there is no previous profile")
 		}
-		return d.apply(*d.saved.Previous, q.Louder, false)
+		return d.apply(*d.saved.Previous, q.Confirmed, false)
 	case "set":
 		return d.set(q)
 	case "switch":
@@ -429,7 +513,11 @@ func (d *daemon) handle(q Request) (Response, error) {
 		}
 		return Response{}, d.sess.Switch(q.Path)
 	case "off":
-		return d.off(q.Louder)
+		return d.off(q.Confirmed, false)
+	case "leave":
+		r, err := d.off(nil, true)
+		d.leaving = err == nil
+		return r, err
 	}
 	return Response{}, fmt.Errorf("unknown request %q", q.Op)
 }
@@ -437,7 +525,7 @@ func (d *daemon) handle(q Request) (Response, error) {
 // loudnessStep is the increase in dB that needs a confirmation.
 const loudnessStep = 3
 
-func (d *daemon) apply(ref Ref, louder, auto bool) (r Response, err error) {
+func (d *daemon) apply(ref Ref, confirmed *Louder, auto bool) (r Response, err error) {
 	next := &loaded{ref: ref}
 	var e library.Entry
 	if next.profile, e, err = d.lib.Load(ref.ID, ref.Version); err != nil {
@@ -450,7 +538,35 @@ func (d *daemon) apply(ref Ref, louder, auto bool) (r Response, err error) {
 		return r, fmt.Errorf("only stereo is supported, %s has %d channels", e.Name, n)
 	}
 	next.analysis = analysis.Analyse(next.profile)
-	config, err := generator.Config(next.profile, next.analysis, d.options(d.settings))
+	if d.sess != nil && next.profile.Rate != d.active.profile.Rate {
+		return r, fmt.Errorf("%s is for %d Hz, the filters run at %d Hz", e.Name, next.profile.Rate, d.active.profile.Rate)
+	}
+	settings := d.settings
+	jump, need, question := d.jump(next, settings), Louder{}, ""
+	if d.sess != nil {
+		if up := next.level() - d.active.level(); up > loudnessStep {
+			need.Sound, question = up, fmt.Sprintf("%s is about %.0f dB louder than the current profile.", e.Name, up)
+		}
+	}
+	if jump > settings.BypassLouder+tolerance {
+		if auto {
+			// Nobody to ask.
+			fmt.Fprintln(os.Stderr, "loudness matching is on again: the jump to bypass was not confirmed for this profile")
+			settings.NoMatch, settings.Offset, settings.BypassLouder, jump = false, 0, 0, 0
+			d.settings = settings
+			if err := writeJSON(d.dirs.settings(), settings); err != nil {
+				return r, err
+			}
+		} else {
+			need.Bypass = jump
+			question = strings.TrimSpace(question + fmt.Sprintf(" With your settings, bypass will be %.1f dB louder than the filters of %s.", jump, e.Name))
+		}
+	}
+	if r = need.ask(question, confirmed); r.Confirm != "" {
+		return r, nil
+	}
+	settings.BypassLouder = max(settings.BypassLouder, jump)
+	config, err := generator.Config(next.profile, next.analysis, d.options(settings))
 	if err != nil {
 		return r, err
 	}
@@ -462,29 +578,31 @@ func (d *daemon) apply(ref Ref, louder, auto bool) (r Response, err error) {
 			return r, err
 		}
 	} else {
-		if next.profile.Rate != d.active.profile.Rate {
-			return r, fmt.Errorf("%s is for %d Hz, the filters run at %d Hz", e.Name, next.profile.Rate, d.active.profile.Rate)
-		}
-		if up := next.level() - d.active.level(); up > loudnessStep && !louder {
-			return Response{Confirm: fmt.Sprintf("%s is about %.0f dB louder than the current profile.", e.Name, up)}, nil
-		}
 		if err := d.sess.Apply(config, false); err != nil {
 			d.collect()
 			return r, err
 		}
 	}
-	if d.settings.Output == "" {
+	if settings.Output == "" {
 		// Remember the device: after a reboot the default can be another one.
-		d.settings.Output = d.sess.Status().Output
-		err = writeJSON(d.dirs.settings(), d.settings)
+		settings.Output = d.sess.Status().Output
+	}
+	if settings != d.settings {
+		d.settings = settings
+		err = writeJSON(d.dirs.settings(), settings)
 	}
 	d.active = next
 	if old := d.saved.Active; old != nil && *old != next.ref {
 		d.saved.Previous = old
 	}
 	d.saved.Active, d.saved.Off, d.saved.Problem = &next.ref, false, ""
-	d.starting = time.Time{}
+	d.settled()
 	return r, errors.Join(err, writeJSON(d.dirs.saved(), d.saved))
+}
+
+// jump is how much louder bypass is than with matched loudness, in dB.
+func (d *daemon) jump(l *loaded, s Settings) float64 {
+	return max(0, generator.BypassGain(l.analysis, d.options(s))-generator.BypassGain(l.analysis, d.options(Settings{})))
 }
 
 func (d *daemon) set(q Request) (r Response, err error) {
@@ -520,11 +638,25 @@ func (d *daemon) set(q Request) (r Response, err error) {
 	if err := next.check(); err != nil {
 		return r, err
 	}
-	if d.sess != nil {
-		up := generator.BypassGain(d.active.analysis, d.options(next)) - generator.BypassGain(d.active.analysis, d.options(d.settings))
-		if up > 0 && !q.Louder {
-			return Response{Confirm: fmt.Sprintf("Bypass will be %.1f dB louder.", up)}, nil
+	// While the filters are off, the question is about the last profile. Without
+	// one, the first profile asks.
+	profile := d.active
+	if profile == nil && d.saved.Active != nil {
+		if p, _, err := d.lib.Load(d.saved.Active.ID, d.saved.Active.Version); err == nil {
+			profile = &loaded{profile: p, analysis: analysis.Analyse(p)}
 		}
+	}
+	next.BypassLouder = 0
+	if profile != nil {
+		gain := func(s Settings) float64 { return generator.BypassGain(profile.analysis, d.options(s)) }
+		if up := gain(next) - gain(d.settings); up > 0 {
+			if r = (Louder{Bypass: up}).ask(fmt.Sprintf("Bypass will be %.1f dB louder.", up), q.Confirmed); r.Confirm != "" {
+				return r, nil
+			}
+		}
+		next.BypassLouder = d.jump(profile, next)
+	}
+	if d.sess != nil {
 		config, err := generator.Config(d.active.profile, d.active.analysis, d.options(next))
 		if err != nil {
 			return r, err
@@ -538,15 +670,38 @@ func (d *daemon) set(q Request) (r Response, err error) {
 	return r, writeJSON(d.dirs.settings(), d.settings)
 }
 
-func (d *daemon) off(louder bool) (r Response, err error) {
+// askOff asks before the filters go off, if that is louder. device is what the
+// output that players go back to adds to it.
+func askOff(filters, device float64, confirmed *Louder) Response {
+	up := filters + device
+	if up < 1 {
+		return Response{}
+	}
+	question := fmt.Sprintf("Without the filters, sound will be about %.0f dB louder.", up)
+	if math.Abs(device) >= 0.5 {
+		question = fmt.Sprintf("The sound goes back to another output, without the filters. It will be about %.0f dB louder.", up)
+	}
+	return Louder{Sound: up}.ask(question, confirmed)
+}
+
+// off restores the normal sound. quiet mutes it where off would ask.
+func (d *daemon) off(confirmed *Louder, quiet bool) (r Response, err error) {
 	if d.sess == nil {
-		d.saved.Off, d.starting = true, time.Time{}
+		d.saved.Off = true
+		d.settled()
 		return r, writeJSON(d.dirs.saved(), d.saved)
 	}
-	if up := -d.active.level(); up >= 1 && !louder && d.sess.Status().InUse {
-		return Response{Confirm: fmt.Sprintf("Without the filters, sound will be about %.0f dB louder.", up)}, nil
+	loud := true
+	if d.sess.Status().InUse {
+		if device, err := d.sess.Louder(); err != nil {
+			loud = false // no figure to ask about
+		} else if r = askOff(-d.active.level(), device, confirmed); r.Confirm != "" && !quiet {
+			return r, nil
+		} else if r.Confirm != "" {
+			r, loud = Response{}, false
+		}
 	}
-	r.Muted, err = d.sess.Stop(true)
+	r.Muted, err = d.sess.Stop(loud)
 	d.sess, d.active = nil, nil
 	d.saved.Off = true
 	return r, errors.Join(err, writeJSON(d.dirs.saved(), d.saved))

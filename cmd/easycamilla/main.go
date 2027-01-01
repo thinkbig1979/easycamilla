@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -98,7 +99,7 @@ func run(args []string) (err error) {
 	cmd, args := args[0], args[1:]
 	arity := map[string][2]int{"listen": {}, "on": {}, "bypass": {}, "toggle": {}, "status": {}, "off": {}, "check": {1, 1},
 		"import": {1, 2}, "list": {}, "apply": {1, 1}, "undo": {}, "start": {}, "reimport": {2, 2}, "use": {2, 2}, "rename": {2, 2},
-		"remove": {1, 1}, "match": {1, 1}, "offset": {1, 1}, "output": {1, 1}, "outputs": {}, "test": {1, 1}, "service": {1, 1}, "restore": {}, "daemon": {}, "doctor": {}, "install-engine": {}, "version": {}, "help": {}}
+		"remove": {1, 1}, "match": {1, 1}, "offset": {1, 1}, "output": {1, 1}, "outputs": {}, "test": {1, 1}, "service": {1, 1}, "restore": {}, "daemon": {}, "leave": {}, "doctor": {}, "install-engine": {}, "version": {}, "help": {}}
 	if n, ok := arity[cmd]; !ok || len(args) < n[0] || len(args) > n[1] {
 		flag.Usage()
 		os.Exit(2)
@@ -119,6 +120,12 @@ func run(args []string) (err error) {
 		muted, err := system.Restore()
 		if err == nil {
 			fmt.Println("The normal sound is restored.")
+			mutedNote(muted)
+		}
+		return err
+	case "leave": // before the program is removed
+		muted, err := app.Leave()
+		if err == nil {
 			mutedNote(muted)
 		}
 		return err
@@ -143,6 +150,12 @@ func run(args []string) (err error) {
 		active := daemon.Ref{}
 		if r, err := daemon.Call(app.Dirs, daemon.Request{Op: "status"}); err == nil && r.Status.Profile != nil {
 			active = *r.Status.Profile
+		}
+		// Of the active profile, show the version that plays.
+		for i, e := range list {
+			if e.ID == active.ID {
+				list[i].Current = active.Version
+			}
 		}
 		for _, e := range list {
 			v := e.Versions[len(e.Versions)-1]
@@ -263,7 +276,7 @@ func run(args []string) (err error) {
 				mark = "*"
 			}
 			if !o.Stereo {
-				note = "  (no left and right channel)"
+				note = "  (" + o.Unfit() + ")"
 			}
 			fmt.Printf("%s %s\n    %s%s\n", mark, o.Label, o.Name, note)
 		}
@@ -332,15 +345,17 @@ func set(q daemon.Request) error {
 
 // ask sends a request, and puts its question to the user.
 func ask(q daemon.Request) (daemon.Response, error) {
-	r, err := app.Call(q)
-	if err != nil || r.Confirm == "" {
-		return r, err
+	for range 5 {
+		r, err := app.Call(q)
+		if err != nil || r.Confirm == "" {
+			return r, err
+		}
+		if !confirm(r.Confirm + " Turn the volume down first. Continue?") {
+			return r, errors.New("cancelled")
+		}
+		q.Confirmed = &r.Louder // asked again if it is more by now
 	}
-	if !confirm(r.Confirm + " Turn the volume down first. Continue?") {
-		return r, errors.New("cancelled")
-	}
-	q.Louder = true
-	return app.Call(q)
+	return daemon.Response{}, errors.New("the filters keep changing, try again")
 }
 
 func confirm(question string) bool {
@@ -380,14 +395,26 @@ func report(p *importer.Profile) {
 func show(s daemon.Status) {
 	if s.State == session.Stopped {
 		fmt.Println("The filters are off.")
+		if s.Silent != "" {
+			fmt.Printf("NOTE: %s\nTo do that: easycamilla %s\n", s.Silent, strings.Join(slices.Compact([]string{"start", s.Fix}), ", or easycamilla "))
+		}
 	} else {
 		fmt.Println(line(s))
-		fmt.Printf("Profile: %s (version %d)\nOutput: %s\nBypass level: %.1f dB", s.Name, s.Profile.Version, s.Output, s.BypassGain)
-		if s.NoMatch {
-			fmt.Print(", loudness is NOT matched")
+		if s.Profile != nil {
+			fmt.Printf("Profile: %s (version %d)\n", s.Name, s.Profile.Version)
 		}
-		fmt.Println()
-		if m, _ := system.Muted(s.Output); m {
+		fmt.Println("Output:", s.Output)
+		if s.State == session.Running {
+			fmt.Printf("Bypass level: %.1f dB", s.BypassGain)
+			if s.NoMatch {
+				fmt.Print(", loudness is NOT matched")
+			}
+			fmt.Println()
+		}
+		if s.VolumeProblem != "" {
+			fmt.Println("NOTE:", advice(s))
+		}
+		if m, _ := system.Muted(s.Output); m && s.VolumeProblem == "" {
 			fmt.Println("NOTE:", advice(s))
 		}
 	}
@@ -408,6 +435,9 @@ func advice(s daemon.Status) string {
 		return "Connect the output again and the sound continues."
 	case s.State == session.Running && !s.InUse:
 		return "Choose EasyCamilla as the output in the sound settings."
+	}
+	if s.VolumeProblem != "" {
+		return "The output does not take your volume or mute, so the sound may still play: " + s.VolumeProblem
 	}
 	if muted, _ := system.Muted(s.Output); muted && s.State == session.Running {
 		return "The output is muted: turn its volume down, then unmute it in the sound settings."
@@ -482,7 +512,8 @@ func listen() error {
 	}()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	note, question := advice(r.Status), false
+	note := advice(r.Status)
+	question, louder := false, daemon.Louder{}
 	for {
 		s := r.Status
 		hints := "Space switch   f filters on   b bypass   o turn off   q close, filters stay on"
@@ -515,7 +546,9 @@ func listen() error {
 			case 'b':
 				q.Op, q.Path = "switch", engine.Bypassed
 			case 'o':
-				q.Op, q.Louder = "off", asked
+				if q.Op = "off"; asked {
+					q.Confirmed = &louder
+				}
 			default:
 				continue
 			}
@@ -531,7 +564,7 @@ func listen() error {
 		switch {
 		case question:
 		case next.Confirm != "":
-			note, question = next.Confirm+" Turn the volume down first.", true
+			note, question, louder = next.Confirm+" Turn the volume down first.", true, next.Louder
 		case err != nil:
 			note = err.Error()
 		case q.Op == "off":

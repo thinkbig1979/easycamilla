@@ -42,17 +42,18 @@ type State struct {
 
 // Actions are what the user can do. A nil action disables its control.
 type Actions struct {
-	Switch func(engine.Path)
-	Match  func(on bool)
-	Apply  func(id string)
-	More   func(ctx gowaku.BuildContext, id string)
-	Import func(paths []string) // nil paths: ask for a file
-	Off    func()
-	Start  func() // the last profile
-	Undo   func()
-	Setup  func()
-	Output func() // choose a device, and test it
-	Close  func() // the window; the filters stay on
+	Switch  func(engine.Path)
+	Match   func(on bool)
+	Apply   func(id string)
+	More    func(ctx gowaku.BuildContext, id string)
+	Import  func(paths []string) // nil paths: ask for a file
+	Off     func()
+	Start   func() // the last profile
+	Undo    func()
+	Setup   func()
+	Output  func() // choose a device, and test it
+	Restore func() // the normal sound, after a crash
+	Close   func() // the window; the filters stay on
 }
 
 // Main is the main window.
@@ -205,6 +206,16 @@ func (m Main) notice() gowaku.Widget {
 		}
 	}
 	switch {
+	case s.Silent != "":
+		b.Title, b.Message = "The sound is muted", s.Silent
+		if b.Action, b.OnAction = "Turn on", m.Actions.Start; s.Fix == "restore" {
+			b.Title, b.Action, b.OnAction = "There is no sound", "Restore", m.Actions.Restore
+		} else if m.last() == "" {
+			b.Action, b.OnAction = "", nil
+		}
+		if s.Problem != "" {
+			b.Severity, b.Title, b.Message = control.SeverityError, "The filters have stopped", s.Silent+" "+s.Problem
+		}
 	case missing != "" && s.State != session.Running:
 		b.Title, b.Message = "This computer needs something first", "Not found: "+missing+"."
 		b.Action, b.OnAction = "Show me", m.Actions.Setup
@@ -216,6 +227,9 @@ func (m Main) notice() gowaku.Widget {
 		b.Action, b.OnAction = "Choose", m.Actions.Output
 	case s.State == session.Running && !s.InUse:
 		b.Title, b.Message = "You are not hearing the filters", "Choose EasyCamilla as the output in the sound settings."
+	case s.State == session.Running && s.VolumeProblem != "":
+		b.Severity, b.Title = control.SeverityError, out+" does not take your volume or mute"
+		b.Message = "The sound may still play. EasyCamilla keeps trying. " + s.VolumeProblem
 	case s.State == session.Running && muted:
 		b.Title, b.Message = out+" is muted", "Turn its volume down, then unmute it in the sound settings."
 	default:
@@ -406,6 +420,9 @@ func (m Main) row(ctx gowaku.BuildContext, th *theme.Theme, e library.Entry) gow
 	c := th.Color
 	active := m.State.Status.Profile != nil && m.State.Status.Profile.ID == e.ID
 	detail := ""
+	if active {
+		e.Current = m.State.Status.Profile.Version // the one that plays
+	}
 	for _, v := range e.Versions {
 		if v.Number == e.Current {
 			detail = fmt.Sprintf("FIR, %d channels, %d kHz, imported %s", v.Channels, v.Rate/1000, when(v.Imported, m.State.Now))

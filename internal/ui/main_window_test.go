@@ -35,7 +35,7 @@ func actions(got *[]string) Actions {
 	add := func(s string) { *got = append(*got, s) }
 	return Actions{
 		Switch: func(p engine.Path) { add("switch:" + string(p)) }, Match: func(bool) { add("match") }, Apply: func(id string) { add("apply:" + id) },
-		More: func(gowaku.BuildContext, string) { add("more") }, Start: func() { add("start") }, Setup: func() { add("setup") }, Output: func() { add("output") }, Import: func([]string) { add("import") }, Off: func() { add("off") }, Undo: func() { add("undo") }, Close: func() { add("close") },
+		Restore: func() { add("restore") }, More: func(gowaku.BuildContext, string) { add("more") }, Start: func() { add("start") }, Setup: func() { add("setup") }, Output: func() { add("output") }, Import: func([]string) { add("import") }, Off: func() { add("off") }, Undo: func() { add("undo") }, Close: func() { add("close") },
 	}
 }
 
@@ -59,6 +59,18 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 		"muted":         {change(func(s *State) { s.Outputs[0].Muted = true }), false, []string{"Speaker is muted"}, ""},
 		"not-in-use":    {change(func(s *State) { s.Status.InUse = false }), false, []string{"You are not hearing the filters"}, ""},
 		"unplugged":     {change(func(s *State) { s.Status.State = session.Waiting; s.Status.Path = "" }), false, []string{"Speaker is not connected", "Turn off"}, "Space"},
+		"silent-muted": {change(func(s *State) {
+			s.Status = daemon.Status{Status: session.Status{State: session.Stopped}, Last: &daemon.Ref{ID: "laptop-desk", Version: 1}, Fix: "start",
+				Silent: "Speaker is muted for safety, because sound without the filters can be much louder. Turn the filters on again, or turn the volume down and unmute it in the sound settings."}
+		}), false, []string{"The sound is muted", "Speaker is muted for safety", "Turn on"}, "Space"},
+		"silent-killed": {change(func(s *State) {
+			s.Status = daemon.Status{Status: session.Status{State: session.Stopped}, Last: &daemon.Ref{ID: "laptop-desk", Version: 1}, Fix: "restore",
+				Silent: "There is no sound, because the background process was stopped. Turn the filters on again, or restore the normal sound: it comes back muted, because it can be much louder."}
+		}), false, []string{"There is no sound", "Restore"}, "Space"},
+		"volume-refused": {change(func(s *State) { s.Status.VolumeProblem = "the mute of speaker could not be changed" }), false, []string{"Speaker does not take your volume or mute", "The sound may still play"}, ""},
+		"old-version": {change(func(s *State) {
+			s.Library[0].Current, s.Library[0].Versions = 2, []library.Version{{Number: 1, Rate: 48000, Channels: 2}, {Number: 2, Rate: 48000, Channels: 2}}
+		}), false, []string{"version 1 of 2"}, ""},
 		"stopped": {change(func(s *State) {
 			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Problem: "CamillaDSP stopped"}}
 		}), true, []string{"The filters have stopped"}, "Space"},
