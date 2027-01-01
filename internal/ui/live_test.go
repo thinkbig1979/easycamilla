@@ -44,7 +44,7 @@ func TestLive(t *testing.T) {
 	is("click", session.Running, engine.Filtered)
 	tap(tt, "Turn off")
 	is("question", session.Running, engine.Filtered)
-	if !strings.Contains(tt.Dump(), "10 dB louder") {
+	if !strings.Contains(tt.Dump(), "dB louder") {
 		t.Error("no warning")
 	}
 	tap(tt, "Continue")

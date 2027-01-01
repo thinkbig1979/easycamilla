@@ -55,7 +55,9 @@ Settings
   install-engine               download the tested version of CamillaDSP
   match on|off                 match the loudness of bypass
   offset <dB>                  adjust the bypass level, -6 to 6
-  output <name>                output device, see: pactl list short sinks
+  outputs                      list the output devices
+  output <name>                play on another device, also while the filters are on
+  test left|right              beep on one side: once left, twice right
   service install|remove       start at login
   restore                      restore the sound after a crash
   version
@@ -96,7 +98,7 @@ func run(args []string) (err error) {
 	cmd, args := args[0], args[1:]
 	arity := map[string][2]int{"listen": {}, "on": {}, "bypass": {}, "toggle": {}, "status": {}, "off": {}, "check": {1, 1},
 		"import": {1, 2}, "list": {}, "apply": {1, 1}, "undo": {}, "start": {}, "reimport": {2, 2}, "use": {2, 2}, "rename": {2, 2},
-		"remove": {1, 1}, "match": {1, 1}, "offset": {1, 1}, "output": {1, 1}, "service": {1, 1}, "restore": {}, "daemon": {}, "doctor": {}, "install-engine": {}, "version": {}, "help": {}}
+		"remove": {1, 1}, "match": {1, 1}, "offset": {1, 1}, "output": {1, 1}, "outputs": {}, "test": {1, 1}, "service": {1, 1}, "restore": {}, "daemon": {}, "doctor": {}, "install-engine": {}, "version": {}, "help": {}}
 	if n, ok := arity[cmd]; !ok || len(args) < n[0] || len(args) > n[1] {
 		flag.Usage()
 		os.Exit(2)
@@ -249,6 +251,28 @@ func run(args []string) (err error) {
 		return set(daemon.Request{Offset: &v})
 	case "output":
 		return set(daemon.Request{Output: &args[0]})
+	case "outputs":
+		s, err := app.Status()
+		if err != nil {
+			return err
+		}
+		list, err := app.Outputs()
+		for _, o := range list {
+			mark, note := " ", ""
+			if o.Name == s.Output {
+				mark = "*"
+			}
+			if !o.Stereo {
+				note = "  (no left and right channel)"
+			}
+			fmt.Printf("%s %s\n    %s%s\n", mark, o.Label, o.Name, note)
+		}
+		return err
+	case "test":
+		if args[0] != "left" && args[0] != "right" {
+			return errors.New("use: test left, or test right")
+		}
+		return app.TestTone(args[0] == "right")
 	case "service":
 		if args[0] != "install" && args[0] != "remove" {
 			return errors.New("use: service install, or service remove")

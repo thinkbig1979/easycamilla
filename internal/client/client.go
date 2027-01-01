@@ -19,6 +19,7 @@ import (
 	"easycamilla/internal/download"
 	"easycamilla/internal/importer"
 	"easycamilla/internal/library"
+	"easycamilla/internal/session"
 	"easycamilla/internal/system"
 )
 
@@ -124,9 +125,28 @@ func (c *Client) InstallEngine() error {
 	return download.Engine(ctx, c.Dirs.Data)
 }
 
-func (c *Client) Muted(output string) bool {
-	m, _ := system.Muted(output)
-	return m
+// Outputs lists the devices that can be chosen.
+func (c *Client) Outputs() ([]system.Output, error) { return daemon.Outputs(c.Dirs) }
+
+// TestTone beeps on one side of the output: through the filters if they are
+// on, so that it tests the whole path.
+func (c *Client) TestTone(right bool) error {
+	s, err := c.Status()
+	if err != nil {
+		return err
+	}
+	switch s.State {
+	case session.Running:
+		return system.TestTone(system.InputSink, right)
+	case session.Waiting:
+		return system.ErrNoOutput
+	}
+	if s.Output == "" {
+		if s.Output, err = system.DefaultSink(); err != nil {
+			return err
+		}
+	}
+	return system.TestTone(s.Output, right)
 }
 
 const unit = "easycamilla.service"

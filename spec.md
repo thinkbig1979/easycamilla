@@ -108,7 +108,13 @@ One window, no navigation. Secondary functions open as dialogs.
 ### First-run setup
 - At every start the app checks the computer, the same checks as `easycamilla doctor`. If something is missing, a notice leads to the setup dialog, which says how to solve it. "Setup" at the bottom opens it any time.
 - **Install CamillaDSP** downloads the one version we test with from its official page, verifies the checksum and puts it in the folder of the app. No password, and a CamillaDSP that is already there is left alone. Ours is used first.
-- The output is the default output at the first start. Choosing another one in the window, and a test tone for left and right, are still to do.
+- The output is the default output at the first start. "Change" next to its name opens the output dialog.
+
+### Output dialog
+- Lists the connected devices by the name on their connector, such as Speaker. Devices without a left and right channel are shown but cannot be chosen.
+- Choosing a device works while music plays, and while the old one is unplugged. Players are silent for about 0.3 s. If the new device does not work, the old one is used again.
+- A change never makes the sound louder: the new device gets its own volume or the current one, whichever is lower.
+- Two test buttons: one beep on the left, two on the right, at -26 dBFS. They go through the filters if those are on.
 
 ## 4. Import
 
@@ -271,7 +277,7 @@ GoWaku is at version 0.4, and its roadmap lists real Linux GPUs, GNOME and KDE a
 
 1. **Proof on the real system (command line): built.** `cavernproof` imports the laptop desk export, routes players through CamillaDSP and switches by keypress. The user confirmed it by ear. `easycamilla` replaces it.
 2. **Core: built.** Importer, checks, generator, library with versions, apply with rollback, recovery, background process and command line. `scripts/live_test.py` tests it on PipeWire without sound.
-3. **Window: built.** Main control, import dialog, library with versions, setup with the CamillaDSP download, start at login. The remaining part of release 1 is choosing another output, with a left and right test tone.
+3. **Window: built.** Main control, import dialog, library with versions, setup with the CamillaDSP download, start at login. Output dialog with test tones.
    **Packages: built.** `scripts/package.sh` makes deb, rpm, Arch and tar.gz files for amd64 and arm64. `scripts/distro_test.sh` installs them in clean containers and runs the filters there: Ubuntu 24.04, Debian 13, Fedora and Arch pass, with PipeWire 1.0 to 1.6.
 4. **Release 2.** PEQ text import, loose WAV import, watched folder, and direct comparison of two profiles through a third path.
 

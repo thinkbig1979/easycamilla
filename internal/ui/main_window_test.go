@@ -15,11 +15,13 @@ import (
 	"easycamilla/internal/engine"
 	"easycamilla/internal/library"
 	"easycamilla/internal/session"
+	"easycamilla/internal/system"
 )
 
 func sample(path engine.Path) State {
 	now := time.Date(2027, 1, 1, 15, 0, 0, 0, time.Local)
 	return State{Now: now,
+		Outputs: []system.Output{{Name: "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink", Label: "Speaker", Hardware: true, Stereo: true}},
 		Status: daemon.Status{Status: session.Status{State: session.Running, Path: path, InUse: true, Output: "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink"},
 			Profile: &daemon.Ref{ID: "laptop-desk", Version: 1}, Name: "Laptop desk", BypassGain: -10.2, Louder: 10.2},
 		Library: []library.Entry{
@@ -33,7 +35,7 @@ func actions(got *[]string) Actions {
 	add := func(s string) { *got = append(*got, s) }
 	return Actions{
 		Switch: func(p engine.Path) { add("switch:" + string(p)) }, Match: func(bool) { add("match") }, Apply: func(id string) { add("apply:" + id) },
-		More: func(gowaku.BuildContext, string) { add("more") }, Start: func() { add("start") }, Setup: func() { add("setup") }, Import: func([]string) { add("import") }, Off: func() { add("off") }, Undo: func() { add("undo") }, Close: func() { add("close") },
+		More: func(gowaku.BuildContext, string) { add("more") }, Start: func() { add("start") }, Setup: func() { add("setup") }, Output: func() { add("output") }, Import: func([]string) { add("import") }, Off: func() { add("off") }, Undo: func() { add("undo") }, Close: func() { add("close") },
 	}
 }
 
@@ -54,7 +56,7 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 		"on":            {sample(engine.Filtered), false, []string{"Space", "Ctrl+O", "Close, filters stay on", "All keys (F1)", "Turn off"}, ""},
 		"bypassed-dark": {sample(engine.Bypassed), true, []string{"Space"}, ""},
 		"first-start":   {State{Loaded: true}, false, []string{"Drop a Cavern export here", "Close"}, "Space"},
-		"muted":         {change(func(s *State) { s.Muted = true }), false, []string{"Speaker is muted"}, ""},
+		"muted":         {change(func(s *State) { s.Outputs[0].Muted = true }), false, []string{"Speaker is muted"}, ""},
 		"not-in-use":    {change(func(s *State) { s.Status.InUse = false }), false, []string{"You are not hearing the filters"}, ""},
 		"unplugged":     {change(func(s *State) { s.Status.State = session.Waiting; s.Status.Path = "" }), false, []string{"Speaker is not connected", "Turn off"}, "Space"},
 		"stopped": {change(func(s *State) {
@@ -93,7 +95,7 @@ func TestKeys(t *testing.T) {
 		want string
 	}{
 		{input.KeySpace, 0, "switch:"}, {input.KeyF, 0, "switch:FILTERS ON"}, {input.KeyB, 0, "switch:BYPASSED"}, {input.KeyZ, input.ModControl, "undo"},
-		{input.KeyO, input.ModControl, "import"}, {input.KeyT, input.ModControl, "off"}, {input.KeyQ, input.ModControl, "close"},
+		{input.KeyO, input.ModControl, "import"}, {input.KeyP, input.ModControl, "output"}, {input.KeyT, input.ModControl, "off"}, {input.KeyQ, input.ModControl, "close"},
 	} {
 		got = nil
 		if tt.Key(c.key, c.mods); len(got) != 1 || got[0] != c.want {

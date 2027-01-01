@@ -47,6 +47,9 @@ func DefaultSink() (string, error) { return run("pactl", "get-default-sink") }
 type sink struct {
 	hardware  bool
 	connected bool // false only if the device reports that nothing is plugged in
+	mute      bool
+	// Names for people: of the device, and of its connector, such as Speaker.
+	description, port string
 }
 
 // sinks lists the output devices by name.
@@ -56,11 +59,14 @@ func sinks() (map[string]sink, error) {
 		return nil, err
 	}
 	var list []struct {
-		Name       string   `json:"name"`
-		Flags      []string `json:"flags"`
-		ActivePort string   `json:"active_port"`
-		Ports      []struct {
+		Name        string   `json:"name"`
+		Description string   `json:"description"`
+		Mute        bool     `json:"mute"`
+		Flags       []string `json:"flags"`
+		ActivePort  string   `json:"active_port"`
+		Ports       []struct {
 			Name         string `json:"name"`
+			Description  string `json:"description"`
 			Availability string `json:"availability"`
 		} `json:"ports"`
 	}
@@ -69,10 +75,10 @@ func sinks() (map[string]sink, error) {
 	}
 	m := map[string]sink{}
 	for _, s := range list {
-		info := sink{hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true}
+		info := sink{hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
 		for _, p := range s.Ports {
-			if p.Name == s.ActivePort && p.Availability == "not available" {
-				info.connected = false
+			if p.Name == s.ActivePort {
+				info.port, info.connected = p.Description, p.Availability != "not available"
 			}
 		}
 		m[s.Name] = info

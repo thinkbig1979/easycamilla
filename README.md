@@ -54,6 +54,8 @@ Open EasyCamilla from your menu. If you don't have CamillaDSP, it offers to down
 2. Drop that folder on the window, or press Ctrl+O and choose the `.yml` file. EasyCamilla keeps its own copy.
 3. Choose "Import and apply", and play some music.
 
+Before you judge anything, click "Change" next to the output name and play the two test beeps. If left and right are swapped, each speaker gets the other one's filter. The same dialog lets you move the sound to another device while the music plays. That never makes it louder: a device that is set higher is turned down first.
+
 Space switches between the filters and the original sound. F1 shows the other keys. To have your last profile come on when you log in, open Setup at the bottom of the window.
 
 Everything also works from a terminal: see `easycamilla help`. `easycamilla toggle` is handy for a keyboard shortcut of your desktop.
@@ -74,7 +76,7 @@ go test ./...
 The live tests run the real app on virtual outputs, so you hear nothing. They do move your default output for about a minute, and refuse to start while something is playing. They need a Cavern export, and Python with numpy, scipy, PyYAML and websockets:
 
 ```sh
-scripts/live_test.py sound <export folder>      # also: recovery, window
+scripts/live_test.py sound <export folder>      # also: recovery, window, output
 scripts/distro_test.sh ubuntu:24.04 <export folder>   # a package, in Docker
 ```
 

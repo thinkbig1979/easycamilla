@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -189,12 +190,20 @@ func (d Dirs) engine(s Settings) string {
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
+// Outputs lists the devices that can be chosen.
+func Outputs(d Dirs) ([]system.Output, error) {
+	var s Settings
+	_ = readJSON(d.settings(), &s)
+	all, err := system.Outputs()
+	return slices.DeleteFunc(all, func(o system.Output) bool { return !o.Hardware && !s.AllowVirtual }), err
+}
+
 // OfflineStatus is for clients that find no daemon running.
 func OfflineStatus(d Dirs) Status {
 	var c Settings
 	var s saved
 	_, _ = readJSON(d.settings(), &c), readJSON(d.saved(), &s)
-	return Status{Status: session.Status{State: session.Stopped, Problem: s.Problem}, Last: s.Active, Previous: s.Previous, NoMatch: c.NoMatch, Offset: c.Offset}
+	return Status{Status: session.Status{State: session.Stopped, Problem: s.Problem, Output: c.Output}, Last: s.Active, Previous: s.Previous, NoMatch: c.NoMatch, Offset: c.Offset}
 }
 
 const idleTime = 30 * time.Second
@@ -375,6 +384,8 @@ func (d *daemon) status() Status {
 		NoMatch: d.settings.NoMatch, Offset: d.settings.Offset}
 	if d.sess != nil {
 		s.Status = d.sess.Status()
+	} else {
+		s.Output = d.settings.Output
 	}
 	if d.sess == nil && !d.starting.IsZero() {
 		s.State, s.Output = session.Waiting, d.settings.Output
@@ -487,10 +498,24 @@ func (d *daemon) set(q Request) (r Response, err error) {
 		next.Offset = *q.Offset
 	}
 	if q.Output != nil && *q.Output != next.Output {
+		if err := system.CheckOutput(*q.Output, next.AllowVirtual); err != nil {
+			return r, err
+		}
 		if d.sess != nil {
-			return r, errors.New("turn the filters off before you choose another output")
+			if err := d.sess.SetOutput(*q.Output); err != nil {
+				d.collect()
+				return r, err
+			}
 		}
 		next.Output = *q.Output
+		// Saved at once: the rest of the request can still fail or ask something.
+		d.settings.Output = next.Output
+		if err := writeJSON(d.dirs.settings(), d.settings); err != nil {
+			return r, err
+		}
+		if q.NoMatch == nil && q.Offset == nil {
+			return r, nil
+		}
 	}
 	if err := next.check(); err != nil {
 		return r, err

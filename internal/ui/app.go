@@ -35,7 +35,8 @@ import (
 type Backend interface {
 	Status() (daemon.Status, error)
 	Call(daemon.Request) (daemon.Response, error)
-	Muted(output string) bool
+	Outputs() ([]system.Output, error)
+	TestTone(right bool) error
 
 	List() ([]library.Entry, error)
 	Check(path string) (client.Preview, error)
@@ -130,10 +131,13 @@ func (s *appState) refresh() {
 	if err != nil && status.Problem == "" {
 		status.Problem = err.Error()
 	}
-	muted := status.Output != "" && s.app.Backend.Muted(status.Output)
+	outputs, err := s.app.Backend.Outputs()
+	if err != nil && status.Problem == "" {
+		status.Problem = err.Error()
+	}
 	s.post(func() {
 		v := s.view
-		v.Status, v.Library, v.Muted, v.Loaded = status, list, muted, true
+		v.Status, v.Library, v.Outputs, v.Loaded = status, list, outputs, true
 		if y, d := time.Now(), v.Now; y.YearDay() != d.YearDay() {
 			v.Now = y
 		}
@@ -203,7 +207,7 @@ func (s *appState) call(busy string, q daemon.Request, done func()) {
 	s.background(busy, func() (err error) { r, err = s.app.Backend.Call(q); return err }, func() {
 		if r.Confirm == "" {
 			if r.Muted != "" {
-				overlay.ShowToast(s.Context(), overlay.Toast{Message: outputName(r.Muted) + " is muted. Turn the volume down, then unmute it.", Duration: 10 * time.Second})
+				overlay.ShowToast(s.Context(), overlay.Toast{Message: Main{State: s.view}.output(r.Muted) + " is muted. Turn the volume down, then unmute it.", Duration: 10 * time.Second})
 			}
 			if done != nil {
 				done()
@@ -383,6 +387,90 @@ func (s *appState) remove(e library.Entry) {
 	})
 }
 
+// output chooses a device and tests it. The dialog stays open, to try several.
+func (s *appState) output() {
+	s.dialog(func(dismiss func()) overlay.Dialog {
+		return overlay.Dialog{Title: "Output", Width: 440, Content: outputChoice{app: s}, Actions: []gowaku.Widget{button("Close", control.ButtonPrimary, dismiss)}}
+	})
+}
+
+// outputChoice is the content of the dialog, which follows the state.
+type outputChoice struct {
+	gowaku.StatefulBase
+	app *appState
+}
+
+func (outputChoice) CreateState() gowaku.State { return &outputChoiceState{} }
+
+type outputChoiceState struct {
+	gowaku.StateBase
+	chosen string // until the change is done
+	beeps  bool   // a tone is playing
+}
+
+func (c *outputChoiceState) InitState() {
+	c.NewPeriodicTicker(500*time.Millisecond, func(time.Duration) { c.SetState(func() {}) })
+}
+
+func (c *outputChoiceState) Build(ctx gowaku.BuildContext) gowaku.Widget {
+	s, th := c.Widget().(outputChoice).app, basic.ThemeOf(ctx)
+	current := s.view.Status.Output
+	if c.chosen != "" {
+		current = c.chosen
+	}
+	var options []control.RadioOption[string]
+	muted := false
+	for _, o := range s.view.Outputs {
+		l := o.Label
+		if !o.Stereo {
+			l += " (no left and right channel)"
+		}
+		options = append(options, control.RadioOption[string]{Value: o.Name, Label: l, Disabled: !o.Stereo})
+		muted = muted || o.Name == current && o.Muted
+	}
+	done := func(f func()) func() {
+		return func() {
+			if c.Mounted() {
+				c.SetState(f)
+			}
+		}
+	}
+	choose := func(name string) {
+		c.SetState(func() { c.chosen = name })
+		reset := done(func() { c.chosen = "" })
+		s.background("Changing output", func() error {
+			_, err := s.app.Backend.Call(daemon.Request{Op: "set", Output: &name})
+			s.post(reset)
+			return err
+		}, nil)
+	}
+	beep := func(right bool) func() {
+		if c.beeps || c.chosen != "" {
+			return nil
+		}
+		return func() {
+			c.SetState(func() { c.beeps = true })
+			reset := done(func() { c.beeps = false })
+			s.background("", func() error { err := s.app.Backend.TestTone(right); s.post(reset); return err }, nil)
+		}
+	}
+	if c.chosen != "" {
+		choose = nil
+	}
+	rows := []gowaku.Widget{
+		control.RadioGroup[string]{Label: "Output", Value: current, Options: options, OnChange: choose},
+		label("The volume of the new output is never higher than it is now.", th.Text.Caption, th.Color.Ink2),
+		basic.Divider{},
+		label("Test the speakers", th.Text.Headline, th.Color.Ink),
+		basic.Row{Spacing: theme.Space8, Children: []gowaku.Widget{button("Left, one beep", control.ButtonNormal, beep(false)), button("Right, two beeps", control.ButtonNormal, beep(true))}},
+		label("If the beeps come from the wrong side, swap the cables of your speakers. Otherwise each speaker gets the filter of the other one.", th.Text.Caption, th.Color.Ink2),
+	}
+	if muted {
+		rows = append(rows, control.InfoBar{Open: true, Severity: control.SeverityWarning, Title: "This output is muted", Message: "Turn its volume down, then unmute it in the sound settings."})
+	}
+	return column(rows...)
+}
+
 // setup shows what this computer has and lacks.
 func (s *appState) setup() {
 	s.background("Checking", s.diagnose, func() {
@@ -478,6 +566,7 @@ func (s *appState) Build(gowaku.BuildContext) gowaku.Widget {
 		a.Undo = func() { s.call("Applying", daemon.Request{Op: "undo"}, nil) }
 		a.Start = func() { s.call("Starting", daemon.Request{Op: "start"}, nil) }
 		a.Off = func() { s.call("", daemon.Request{Op: "off"}, nil) }
+		a.Output = s.output
 	}
 	return Main{State: s.view, Actions: a}
 }

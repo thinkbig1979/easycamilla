@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ import (
 type State struct {
 	Status  daemon.Status
 	Library []library.Entry
-	Muted   bool // the output is muted in the sound settings
+	Outputs []system.Output
 	Now     time.Time
 	Loaded  bool   // false until the first answer
 	Busy    string // what is being done, empty: nothing
@@ -50,6 +51,7 @@ type Actions struct {
 	Start  func() // the last profile
 	Undo   func()
 	Setup  func()
+	Output func() // choose a device, and test it
 	Close  func() // the window; the filters stay on
 }
 
@@ -127,6 +129,7 @@ func (m Main) shortcuts(ctx gowaku.BuildContext) []interact.Action {
 		{Label: "Bypass", Shortcut: interact.Shortcut{Key: input.KeyB}, OnInvoke: to(engine.Bypassed)},
 		{Label: "Go back to the previous profile", Shortcut: ctrl(input.KeyZ), OnInvoke: undo},
 		{Label: "Import a Cavern export", Shortcut: ctrl(input.KeyO), OnInvoke: m.pick()},
+		{Label: "Choose and test the output", Shortcut: ctrl(input.KeyP), OnInvoke: m.Actions.Output},
 		{Label: "Turn the filters off", Shortcut: ctrl(input.KeyT), OnInvoke: running(m.Actions.Off)},
 		{Label: "Close the window, the filters stay on", Shortcut: ctrl(input.KeyQ), OnInvoke: m.Actions.Close},
 		{Label: "Show this help", Shortcut: interact.Shortcut{Key: input.KeyF1}, OnInvoke: func() { m.help(ctx) }},
@@ -191,7 +194,8 @@ func (m Main) footer(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 
 // notice tells what is wrong and what to do about it, the most urgent first.
 func (m Main) notice() gowaku.Widget {
-	s, out := m.State.Status, outputName(m.State.Status.Output)
+	s, out := m.State.Status, m.output(m.State.Status.Output)
+	muted := slices.ContainsFunc(m.State.Outputs, func(o system.Output) bool { return o.Name == s.Output && o.Muted })
 	b := control.InfoBar{Open: true, Severity: control.SeverityWarning}
 	missing := ""
 	for _, f := range m.State.Findings {
@@ -208,15 +212,38 @@ func (m Main) notice() gowaku.Widget {
 		b.Severity, b.Title = control.SeverityError, "The filters have stopped"
 		b.Message = "Your normal output may be muted for safety. Turn the volume down, unmute it in the sound settings, or apply a profile again. " + s.Problem
 	case s.State == session.Waiting:
-		b.Title, b.Message = out+" is not connected", "Connect it again and the sound continues. To use another output, turn the filters off first."
+		b.Title, b.Message = out+" is not connected", "Connect it again and the sound continues, or choose another output."
+		b.Action, b.OnAction = "Choose", m.Actions.Output
 	case s.State == session.Running && !s.InUse:
 		b.Title, b.Message = "You are not hearing the filters", "Choose EasyCamilla as the output in the sound settings."
-	case s.State == session.Running && m.State.Muted:
+	case s.State == session.Running && muted:
 		b.Title, b.Message = out+" is muted", "Turn its volume down, then unmute it in the sound settings."
 	default:
 		return basic.SizedBox{}
 	}
 	return b
+}
+
+// detail is the line under the name: the output with a button to change it,
+// or a hint while no filters are active.
+func (m Main) detail(ctx gowaku.BuildContext, th *theme.Theme, hint string) gowaku.Widget {
+	if hint != "" {
+		return label(hint, th.Text.Body, th.Color.Ink2)
+	}
+	return basic.Row{Spacing: theme.Space4, Cross: layout.CrossCenter, Children: []gowaku.Widget{
+		label("Output: "+m.output(m.State.Status.Output), th.Text.Body, th.Color.Ink2),
+		control.Button{Label: "Change", Hint: "output", Style: control.ButtonQuiet, OnPress: clicked(ctx, m.Actions.Output)},
+	}}
+}
+
+// output is the name of a device for people.
+func (m Main) output(name string) string {
+	for _, o := range m.State.Outputs {
+		if o.Name == name {
+			return o.Label
+		}
+	}
+	return outputName(name) // not connected
 }
 
 // last is the name of the profile that Turn on applies, if it still exists.
@@ -250,7 +277,7 @@ func (m Main) header(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 	}
 	if s.Profile != nil {
 		name = s.Name
-		detail = "Output: " + outputName(s.Output)
+		detail = ""
 	}
 	state, color := "Off", c.Ink2
 	switch {
@@ -273,7 +300,7 @@ func (m Main) header(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 	return basic.Row{Cross: layout.CrossStart, Spacing: theme.Space12, Children: []gowaku.Widget{
 		basic.Expanded{Child: basic.Column{Spacing: theme.Space2, Cross: layout.CrossStart, Children: []gowaku.Widget{
 			interact.Semantics{Role: semantics.RoleHeading, Level: 1, Label: name, Child: label(name, th.Text.LargeTitle, c.Ink)},
-			label(detail, th.Text.Body, c.Ink2),
+			m.detail(ctx, th, detail),
 		}}},
 		basic.Container{Color: c.Fill, Radius: 14, Padding: geom.Symmetric(12, 5), Child: basic.Row{Spacing: theme.Space8, Size: layout.MainMin, Cross: layout.CrossCenter, Children: []gowaku.Widget{
 			basic.Container{Width: 8, Height: 8, Radius: 4, Color: color},

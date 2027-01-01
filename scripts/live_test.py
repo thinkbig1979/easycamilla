@@ -3,7 +3,7 @@
 and recorded. Changes the default output for about a minute per part. Uses its
 own settings and library, not yours.
 
-Usage: scripts/live_test.py sound|recovery|window <Cavern export folder>
+Usage: scripts/live_test.py sound|recovery|window|output <Cavern export folder>
 Needs numpy, scipy, pyyaml and websockets.
 """
 import glob, hashlib, json, os, shutil, signal, socket, subprocess as sp, sys, tempfile, time
@@ -53,6 +53,13 @@ def pids(name, mine=None):
     found = [int(p) for p in sh("pgrep", "-x", name).split()]
     return [p for p in found if TMP in open(f"/proc/{p}/environ").read()]
 
+def normalised(folder):
+    """A copy of the export whose highest gain is -1.5 dB, so that the levels below hold for any export."""
+    d = TMP + "/Test export"; shutil.copytree(folder, d); wavs = glob.glob(d + "/*.wav"); data = [wavfile.read(f) for f in wavs]
+    peak = max(abs(np.fft.rfft(x.astype(float), 1 << 19)).max() for _, x in data)
+    for f, (rate, x) in zip(wavs, data): wavfile.write(f, rate, (x * 10 ** (-1.5 / 20) / peak).astype("f4"))
+    return d
+
 def null_sink(name): return sh("pactl", "load-module", "module-null-sink", "sink_name=" + name, "rate=48000", "channels=2", "sink_properties=monitor.channel-volumes=true")
 
 class Recorder:
@@ -93,9 +100,10 @@ def filtered(x, gain=1): return np.stack([fftconvolve(x[:, c], taps[c] * gain)[:
 
 if any(not i["corked"] for i in json.loads(sh("pactl", "--format=json", "list", "sink-inputs"))): sys.exit("something is playing, stop it first")
 if VIRTUAL in sh("pactl", "list", "short", "sinks"): sys.exit("easycamilla is running, turn it off first")
+ORIGINAL, EXPORT = EXPORT, normalised(EXPORT)
 conf = yaml.safe_load(open(glob.glob(glob.escape(EXPORT) + "/*.yml")[0]))
 taps = [wavfile.read(os.path.join(EXPORT, conf["filters"][s["names"][0]]["parameters"]["filename"]))[1].astype(float) for s in conf["pipeline"]]
-digest = lambda: [hashlib.sha256(open(f, "rb").read()).hexdigest() for f in sorted(glob.glob(glob.escape(EXPORT) + "/*"))]
+digest = lambda: [hashlib.sha256(open(f, "rb").read()).hexdigest() for f in sorted(glob.glob(glob.escape(ORIGINAL) + "/*"))]
 original = digest()
 rng = np.random.default_rng(1); n = 3 * FS
 f = np.fft.rfftfreq(n, 1 / FS); f[0] = 1
@@ -166,6 +174,35 @@ def sound():
     r = cli("-y", "off"); check("off restores the route, volumes stay", r.returncode == 0 and default() == RAW and volume(RAW) == (100, False) and volume(OUT) == (50, False) and VIRTUAL not in sh("pactl", "list", "short", "sinks"), str((volume(RAW), volume(OUT))))
     check("off stops the engine", not pids("camilladsp"))
     check("the original export is unchanged", digest() == original)
+
+def output():
+    two, mono = "cuitest_two" + RUN, "cuitest_mono" + RUN
+    modules[two] = null_sink(two)
+    modules[mono] = sh("pactl", "load-module", "module-null-sink", "sink_name=" + mono, "rate=48000", "channels=1", "channel_map=mono")
+    cli("import", EXPORT, "A"); r = cli("apply", "A"); check("apply", r.returncode == 0, r.stderr)
+    volume(OUT, 30, False); wait(lambda: volume(VIRTUAL)[0] == 30, 2); volume(two, 90, False)
+
+    raw, old = Recorder(RAW), Recorder(OUT); p = player(np.tile(pink, (3, 1))); time.sleep(1.5); t0 = time.time()
+    r = cli("output", two); took = time.time() - t0; ok = running() and status()["output"] == two; time.sleep(.3); cut = len(old.stop()); late = Recorder(OUT); time.sleep(1.2)
+    check("change the output while playing", r.returncode == 0 and ok and default() == VIRTUAL, f"{took:.1f} s {r.stderr}")
+    check("the old output is silent", abs(late.stop()).max() == 0); p.terminate(); p.wait(); check("nothing came out unfiltered", abs(raw.stop()).max() == 0)
+    check("a louder device is turned down to the current volume", volume(two) == (30, False) and volume(VIRTUAL) == (30, False), str(volume(two)))
+    volume(OUT, 10, False); cli("output", OUT); check("a softer device keeps its volume", volume(OUT) == (10, False) and volume(VIRTUAL) == (10, False) and volume(two) == (30, False), str(volume(OUT)))
+    r = cli("output", mono); check("a mono device is refused, the old one stays", r.returncode == 1 and "left and right" in r.stderr and status()["output"] == OUT and running(), r.stderr.strip())
+    r = cli("output", "nothing"); check("an unknown device is refused", r.returncode == 1 and running() and status()["output"] == OUT)
+    cli("output", two); volume(two, 100, False); wait(lambda: volume(VIRTUAL)[0] == 100, 2)
+    d = null_db(play(pink, sink=two), filtered(pink)); check("the filters are exact on the new output", d < -120, f"{d} dB")
+
+    def beeps(side, sink):
+        rec = Recorder(sink); time.sleep(1.4); skip = int(1.2 * FS); r = cli("test", side); time.sleep(.4); y = abs(rec.stop())[skip:]; on, off = (0, 1) if side == "left" else (1, 0)
+        loud = np.convolve(y[:, on], np.ones(960) / 960, "same") > .002 * max(y[:, on].max() / .05, 1e-6); starts = int((np.diff(loud.astype(int)) == 1).sum())
+        return r.returncode == 0 and y[:, off].max() < 1e-6 and .001 < y[:, on].max() < .06 and starts == (1 if side == "left" else 2), f"{db(y[:, on].max()):.0f} dBFS, {starts} beep(s), other side {db(y[:, off].max()):.0f}"
+    for side in ("left", "right"): check(f"test tone {side}, through the filters", *beeps(side, two))
+
+    sh("pactl", "unload-module", modules.pop(two)); wait(lambda: "waiting" in status()["state"]); volume(OUT, 100, False)
+    r = cli("output", OUT); check("unplugged: choosing another output brings the sound back", r.returncode == 0 and running() and null_db(play(pink), filtered(pink)) < -120, r.stderr)
+    cli("-y", "off"); check("test tone while the filters are off", *beeps("right", OUT))
+    r = cli("outputs"); check("the list marks the chosen output", any(l.startswith("*") for l in r.stdout.splitlines()) and VIRTUAL not in r.stdout)
 
 def window():
     sp.Popen([BIN, "daemon"], env=ENV, stdout=sp.DEVNULL, stderr=sp.DEVNULL); wait(lambda: status())
@@ -239,7 +276,7 @@ def recovery():
     check("killed, output asleep: the next start repairs by itself", asleep and r.returncode == 0 and running() and volume(RAW) == (40, False), r.stderr + str(volume(RAW)))
 
 try:
-    {"sound": sound, "recovery": recovery, "window": window}[PART]()
+    {"sound": sound, "recovery": recovery, "window": window, "output": output}[PART]()
 finally:
     for p in pids("easycamilla"): os.kill(p, signal.SIGTERM)
     ended = wait(lambda: not pids("easycamilla"), 12)

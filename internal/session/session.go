@@ -169,6 +169,33 @@ func (s *Session) Apply(config []byte, keepPath bool) error {
 	})
 }
 
+// SetOutput plays on another device. Players are silent for a moment. After an
+// error the old device is used again.
+func (s *Session) SetOutput(name string) error {
+	return s.do(func() error {
+		old := s.route.Output
+		if name == old {
+			return nil
+		}
+		move := func(to string) error {
+			s.stopEngine()
+			if err := s.route.SetOutput(to); err != nil {
+				return err
+			}
+			return s.startEngine()
+		}
+		err := move(name)
+		if err != nil {
+			if back := move(old); back != nil {
+				return errors.Join(err, s.recover(back))
+			}
+			return err
+		}
+		s.update(func(t *Status) { t.Output, t.Problem = name, "" })
+		return nil
+	})
+}
+
 // Stop ends the session. Only if loud is set does the output stay unmuted,
 // because sound without the filters can be louder.
 func (s *Session) Stop(loud bool) (muted string, err error) {

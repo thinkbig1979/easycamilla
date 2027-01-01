@@ -34,7 +34,10 @@ type fake struct {
 func (f *fake) add(format string, a ...any) { f.log = append(f.log, fmt.Sprintf(format, a...)) }
 
 func (f *fake) Status() (daemon.Status, error) { return f.status, nil }
-func (f *fake) Muted(string) bool              { return false }
+func (f *fake) Outputs() ([]system.Output, error) {
+	return []system.Output{{Name: "a__Speaker__sink", Label: "Speaker", Stereo: true}, {Name: "pro", Label: "Studio interface"}, {Name: "usb", Label: "USB DAC", Stereo: true, Muted: true}}, nil
+}
+func (f *fake) TestTone(right bool) error      { f.add("tone right=%v", right); return nil }
 func (f *fake) List() ([]library.Entry, error) { return slices.Clone(f.list), nil }
 func (f *fake) Call(q daemon.Request) (daemon.Response, error) {
 	if f.fail != nil {
@@ -44,6 +47,11 @@ func (f *fake) Call(q daemon.Request) (daemon.Response, error) {
 		return daemon.Response{Confirm: f.confirm}, nil
 	}
 	f.confirm = ""
+	if q.Output != nil {
+		f.add("output %s", *q.Output)
+		f.status.Output = *q.Output
+		return daemon.Response{}, nil
+	}
 	f.add("%s %s%s", q.Op, q.Profile.ID, q.Path)
 	switch q.Op {
 	case "apply", "start":
@@ -206,6 +214,24 @@ func TestProfileMenu(t *testing.T) {
 	tt = start(t, f)
 	tap(tt, "More", "Versions", "Version 1, 1 Jan 0001")
 	f.expect(t, "use a 1", "apply a")
+}
+
+func TestChooseAndTestTheOutput(t *testing.T) {
+	f := &fake{list: profiles("a")}
+	_, _ = f.Call(daemon.Request{Op: "apply", Profile: daemon.Ref{ID: "a"}})
+	f.log = nil
+	tt := start(t, f)
+	sees(t, tt, "Output: Speaker")
+	tap(tt, "Change", "Left, one beep", "Right, two beeps")
+	f.expect(t, "tone right=false", "tone right=true")
+	shot(tt, "output")
+	tap(tt, "USB DAC")
+	f.expect(t, "output usb")
+	sees(t, tt, "This output is muted")
+	tap(tt, "Studio interface (no left and right channel)")
+	f.expect(t)
+	tap(tt, "Close")
+	sees(t, tt, "Output: USB DAC")
 }
 
 func TestSetupInstallsCamillaDSP(t *testing.T) {
