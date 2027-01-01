@@ -404,6 +404,28 @@ func TestLongImportInASmallWindow(t *testing.T) {
 	f.expect(t, "check /x/one.txt + /x/two.txt", "import /x/one.txt + /x/two.txt (left: two.txt) as Desk", "apply new")
 }
 
+// Files that were given and not used, and names that look the same.
+func TestUnusedFilesAndLookAlikes(t *testing.T) {
+	f := &fake{list: profiles("a"), preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"a\x01.wav", "a.wav"}, Ask: true, Unused: []string{"eq.txt: all its filters are switched off"}}}
+	tt := start(t, f)
+	tt.DropFiles("Library", "/x")
+	tt.Advance(time.Second)
+	sees(t, tt, "1 file is not used:", "eq.txt: all its filters are switched off")
+	shot(tt, "import-unused")
+	tap(tt, "a.wav (2)")
+	sees(t, tt, "Left: a.wav (2)", "Right: a.wav (1)")
+	tap(tt, "Import only")
+	f.expect(t, "check /x", "import /x (left: a.wav) as Desk")
+	// A new version of an export has no question, but this is worth a look.
+	f.preview = client.Preview{Name: "Desk", Facts: []string{"Left: r FL.wav"}, Unused: []string{"eq.txt: r.yml goes first"}}
+	tap(tt, "More", "Replace with a new version...")
+	tt.FileDialog().Choose("/y/r.yml", "/y/eq.txt")
+	tt.Advance(time.Second)
+	sees(t, tt, "eq.txt: r.yml goes first")
+	tap(tt, "Replace")
+	f.expect(t, "check /y/r.yml + /y/eq.txt", "reimport a /y/r.yml + /y/eq.txt")
+}
+
 // The dialog names the files that were read for each side.
 func TestTextFileWithIncludes(t *testing.T) {
 	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.Text, Facts: []string{"Left: 19 filters, volume -6 dB, with left.txt", "Right: 13 filters, volume -6 dB, with right.txt", "Works at every sample rate"}}}

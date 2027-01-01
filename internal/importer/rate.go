@@ -15,6 +15,8 @@ const (
 
 	maxSeconds = 6       // of a filter at its own rate
 	maxMade    = 1 << 20 // samples of a converted filter: 5.5 s at 192 kHz
+
+	minRate, maxRate = 8000, 768000 // Hz
 )
 
 // halfWidth is the time in seconds before and after a sample that counts, by
@@ -122,7 +124,7 @@ func Convert(p *Profile, rate int) (*Profile, error) {
 	if rate == p.Rate {
 		return p, nil
 	}
-	if min(rate, p.Rate) < 8000 || max(rate, p.Rate) > 768000 {
+	if min(rate, p.Rate) < minRate || max(rate, p.Rate) > maxRate {
 		return nil, fmt.Errorf("filters cannot be converted from %d to %d Hz", p.Rate, rate)
 	}
 	if len(p.Channels) != 2 {
@@ -144,11 +146,17 @@ func Convert(p *Profile, rate int) (*Profile, error) {
 		if sides[ch].taps, err = converted(taps, p.Rate, rate, rest); err != nil {
 			return nil, err
 		}
-		sides[ch].delay = int(whole)
+		if sides[ch].delay = int(whole); whole > maxDelaySamples {
+			return nil, tooLate(whole, rate)
+		}
 	}
 	q := made(rate, sides)
 	q.Name, q.File, q.Warnings = p.Name, p.File, p.Warnings
 	return q, nil
+}
+
+func tooLate(delay float64, rate int) error {
+	return fmt.Errorf("the delay is %.0f samples at a sample rate of %g kHz, and the limit is %d", delay, float64(rate)/1000, maxDelaySamples)
 }
 
 func converted(taps []float64, from, to int, late float64) ([]float64, error) {

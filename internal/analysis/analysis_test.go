@@ -75,3 +75,18 @@ func TestConvertedFilterAndBypassAreAligned(t *testing.T) {
 		t.Errorf("peak %.3f dB, was %.3f", b.PeakGain[0], a.PeakGain[0])
 	}
 }
+
+// A peak as narrow as the filter is long, halfway between two points of a
+// transform of the same length. With fewer points it is 4 dB too low, and the
+// headroom too small.
+func TestNarrowPeakBetweenTwoPoints(t *testing.T) {
+	const n = 1 << 17
+	taps := make([]float64, n)
+	for i := range taps {
+		taps[i] = 2. / n * math.Cos(2*math.Pi*(4096+.5)*float64(i)/n)
+	}
+	r := Analyse(&importer.Profile{Rate: 48000, Channels: [][]importer.Filter{{{Taps: taps}}}})
+	if math.Abs(r.PeakGain[0]) > .1 {
+		t.Errorf("peak %.2f dB, want 0", r.PeakGain[0])
+	}
+}

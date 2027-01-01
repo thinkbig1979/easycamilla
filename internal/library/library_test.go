@@ -344,6 +344,32 @@ func TestEveryKindIsConverted(t *testing.T) {
 	}
 }
 
+// What we converted is guarded as well as the original.
+func TestChangedConversionIsRefused(t *testing.T) {
+	for folder, src := range map[string]importer.Source{"converted-96000": from(export(t, .5)), "96000": from(wavs(t, "x L.wav", "x R.wav"))} {
+		l := open(t)
+		e, err := l.Import(src, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := l.LoadAt(e.ID, 0, 96000); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"filter FL.wav", "filters.yml"} {
+			path := filepath.Join(l.dir, e.ID, "v1", folder, name)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, path, append(bytes.Clone(b), '\n'))
+			if _, _, err := l.LoadAt(e.ID, 0, 96000); err == nil || !strings.Contains(err.Error(), "has changed") {
+				t.Errorf("%s/%s: %v", folder, name, err)
+			}
+			put(t, path, b)
+		}
+	}
+}
+
 // An export can have a folder with the name of one of ours.
 func TestConversionNeverTouchesTheExport(t *testing.T) {
 	l, src := open(t), export(t, .5)
@@ -511,5 +537,16 @@ func TestIncludeAtAnotherRate(t *testing.T) {
 	put(t, path, []byte("Preamp: 40 dB\n"))
 	if _, _, err := l.LoadAt(e.ID, 0, 44100); err == nil || !strings.Contains(err.Error(), "has changed") {
 		t.Error(err)
+	}
+}
+
+// profile.json cannot hold such a name, so the profile could not be loaded.
+func TestNameInAnOldEncoding(t *testing.T) {
+	l, src := open(t), wavs(t, "caf\xe9 L.wav", "caf\xe9 R.wav")
+	if _, err := l.Import(from(src), "x"); err == nil || !strings.Contains(err.Error(), "Rename") {
+		t.Error(err)
+	}
+	if list, _ := l.List(); len(list) != 0 {
+		t.Error("left a profile behind")
 	}
 }

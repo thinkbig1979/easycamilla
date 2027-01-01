@@ -19,6 +19,7 @@ type eqFilter struct {
 	bw     float64 // octaves
 	slope  float64 // of a shelf, 1 is 12 dB per octave
 	corner bool    // fc of a shelf is its corner instead of its centre
+	dot    string  // fc in the file, if its dot was read as a thousands mark
 }
 
 type eqKind int
@@ -176,8 +177,18 @@ func fir(filters []eqFilter, rate int) ([]float64, error) {
 	for ; n <= limit; n *= 2 {
 		x := make([]float64, 2*n) // the second half shows that the first is long enough
 		x[0] = 1
+		top, sum := 1.0, 1.0
 		for _, b := range chain {
 			b.run(x)
+			sum = 0
+			for _, v := range x {
+				sum += math.Abs(v)
+			}
+			top = max(top, sum)
+		}
+		// 64 bits have 16 digits. This leaves 7 of them.
+		if !(top <= 1e9*sum) {
+			return nil, errors.New("these filters raise and lower the sound by too much to calculate it exactly")
 		}
 		if x = cut(x, leftOut); len(x) <= n {
 			return x, nil

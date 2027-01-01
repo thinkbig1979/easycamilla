@@ -94,7 +94,7 @@ func main() {
 	flag.BoolVar(&both, "both", false, "")
 	flag.Parse()
 	if err := run(flag.Args()); err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		fmt.Fprintln(os.Stderr, "Error:", importer.Printable(err.Error()))
 		os.Exit(1)
 	}
 }
@@ -117,6 +117,9 @@ func run(args []string) (err error) {
 	if n, ok := arity[cmd]; !ok || len(args) < n[0] || len(args) > n[1] {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if (left != "" || both) && !slices.Contains([]string{"check", "import", "reimport"}, cmd) {
+		return fmt.Errorf("-left and -both answer a question of an import, not of %s", cmd)
 	}
 	entry := func() (library.Entry, error) { return app.Find(args[0]) }
 	switch cmd {
@@ -437,15 +440,19 @@ func answered(src importer.Source) (importer.Source, error) {
 	for _, f := range b.Facts {
 		fmt.Println(f)
 	}
+	for _, f := range b.Unused {
+		fmt.Println("Not used:", f)
+	}
 	for i, l := range b.Ignored {
 		if i == 0 {
 			fmt.Println("These lines do nothing, as in other programs:")
 		}
 		fmt.Println("  " + l)
 	}
+	labels := importer.Labels(b.Sides)
 	switch {
 	case b.Ask:
-		switch answer(fmt.Sprintf("Which filter is for the LEFT speaker?\n  1  %s\n  2  %s\nType 1 or 2: ", importer.Clean(b.Sides[0]), importer.Clean(b.Sides[1]))) {
+		switch answer(fmt.Sprintf("Which filter is for the LEFT speaker?\n  1  %s\n  2  %s\nType 1 or 2: ", labels[0], labels[1])) {
 		case "1":
 			src.Left = b.Sides[0]
 		case "2":
@@ -460,7 +467,7 @@ func answered(src importer.Source) (importer.Source, error) {
 		}
 		src.Both = true
 	case len(b.Sides) == 2:
-		fmt.Printf("Left: %s\nRight: %s\n", importer.Clean(b.Sides[0]), importer.Clean(b.Sides[1]))
+		fmt.Printf("Left: %s\nRight: %s\n", labels[0], labels[1])
 	}
 	return src, nil
 }
@@ -478,9 +485,7 @@ func report(b *importer.Bundle) {
 		fmt.Println("These filters cannot be applied now:", err)
 	}
 	a := analysis.Analyse(p)
-	for i := range b.Sides {
-		b.Sides[i] = importer.Clean(b.Sides[i])
-	}
+	b.Sides = importer.Labels(b.Sides)
 	rate := fmt.Sprintf("%d Hz", b.Rate)
 	if b.AnyRate {
 		rate = "every sample rate"
@@ -495,7 +500,7 @@ func report(b *importer.Bundle) {
 	for ch, chain := range p.Channels {
 		var names []string
 		for _, f := range chain {
-			names = append(names, f.Name)
+			names = append(names, importer.Clean(f.Name))
 		}
 		fmt.Printf("  channel %d: %s, highest gain %.1f dB, loudness %.1f dB\n", ch, strings.Join(names, " + "), a.PeakGain[ch], a.Loudness[ch])
 	}
@@ -510,6 +515,9 @@ func report(b *importer.Bundle) {
 	fmt.Printf("  bypass level: %.1f dB\n", a.Trim)
 	if a.Attenuation < 0 {
 		fmt.Printf("  both paths lowered by %.1f dB to prevent overload\n", -a.Attenuation)
+	}
+	for _, f := range b.Unused {
+		fmt.Println("  not used:", f)
 	}
 	for _, l := range b.Ignored {
 		fmt.Println("  does nothing:", l)

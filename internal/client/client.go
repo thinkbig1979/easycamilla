@@ -139,6 +139,7 @@ type Preview struct {
 	// AskBoth is set if the user must say that one filter is for both sides.
 	AskBoth bool
 	Ignored []string // lines of a text file that do nothing
+	Unused  []string // files that are not used, with the reason
 }
 
 // atRate adds the sample rate of the audio system, for a text file.
@@ -171,7 +172,7 @@ func (c *Client) Check(src importer.Source) (Preview, error) {
 		plays, problem = p.Profile, importer.Clean(err.Error())
 	}
 	a := analysis.Analyse(plays)
-	v := Preview{Name: p.Name, Kind: p.Kind, Warnings: p.Warnings, Sides: p.Sides, Ask: p.Ask, AskBoth: p.AskBoth, Facts: p.Facts, Ignored: p.Ignored}
+	v := Preview{Name: p.Name, Kind: p.Kind, Warnings: p.Warnings, Sides: p.Sides, Ask: p.Ask, AskBoth: p.AskBoth, Facts: p.Facts, Ignored: p.Ignored, Unused: p.Unused}
 	if p.Kind == importer.Cavern {
 		v.Facts = sides(p.Profile)
 	}
@@ -180,6 +181,7 @@ func (c *Client) Check(src importer.Source) (Preview, error) {
 		v.Facts = append(v.Facts, note)
 	case p.AnyRate:
 		v.Facts = append(v.Facts, "Works at every sample rate")
+	case p.Kind == importer.Text: // it says itself what changes with the rate
 	default:
 		v.Facts = append(v.Facts, fmt.Sprintf("FIR filters for %g kHz, all files are complete", float64(p.Rate)/1000))
 	}
@@ -221,7 +223,7 @@ func sides(p *importer.Profile) (facts []string) {
 		var names []string
 		for _, f := range chain {
 			if f.Path != "" {
-				names = append(names, filepath.Base(f.Path))
+				names = append(names, importer.Clean(filepath.Base(f.Path)))
 			} else {
 				names = append(names, fmt.Sprintf("delay of %g samples", f.Delay))
 			}

@@ -431,14 +431,13 @@ func Run(ctx context.Context, dirs Dirs) error {
 			if d.sess == nil {
 				system.CheckMuted()
 			}
-			running := d.busy()
-			if !running && time.Since(idle) > idleTime {
-				d.ending = true // under the lock, so no request can start now
-			}
-			d.mu.Unlock()
-			if running {
+			if d.busy() {
 				idle = time.Now()
-			} else if time.Since(idle) > idleTime {
+			}
+			d.ending = time.Since(idle) > idleTime // under the lock, so no request can start now
+			ending := d.ending
+			d.mu.Unlock()
+			if ending {
 				return nil
 			}
 		}

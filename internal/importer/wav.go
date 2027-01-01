@@ -5,20 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 )
 
-// readWav returns one channel of a WAV file as floats, and its sample rate.
-func readWav(path string, channel int) ([]float64, int, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, 0, err
-	}
+// firstChannel returns the first channel of a WAV file, and its sample rate.
+func firstChannel(b []byte) ([]float64, int, error) {
 	w, err := parseWav(b)
 	if err != nil {
 		return nil, 0, err
 	}
-	taps, err := w.channel(channel)
+	taps, err := w.channel(0)
 	return taps, w.rate, err
 }
 

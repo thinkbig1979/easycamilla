@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"easycamilla/internal/atomicfile"
 	"easycamilla/internal/importer"
@@ -225,36 +226,19 @@ const originals = "original"
 // contents are the files of a version, by their name in its folder, and the
 // main one. Of a Cavern export, those are the files of the user. For another
 // correction we make the .yml and the filters, next to the originals.
-func contents(b *importer.Bundle) (files map[string][]byte, main string, err error) {
+func contents(b *importer.Bundle) (files map[string][]byte, main string) {
 	files = map[string][]byte{}
-	if b.Kind != importer.Cavern {
-		for _, o := range b.Originals {
-			files[filepath.Join(originals, filepath.FromSlash(o.Name))] = o.Data
-		}
-		return files, addMade(files, strconv.Itoa(b.Rate), b), nil
+	folder := originals
+	if b.Kind == importer.Cavern {
+		folder = ""
 	}
-	from := filepath.Dir(b.File)
-	paths := []string{b.File}
-	for _, chain := range b.Channels {
-		for _, f := range chain {
-			if f.Path != "" {
-				paths = append(paths, f.Path)
-			}
-		}
+	for _, o := range b.Originals {
+		files[filepath.Join(folder, filepath.FromSlash(o.Name))] = o.Data
 	}
-	for _, path := range paths {
-		rel, err := filepath.Rel(from, path)
-		if err != nil || !filepath.IsLocal(rel) {
-			return nil, "", fmt.Errorf("%s is outside the folder of the export", path)
-		}
-		if files[rel] != nil {
-			continue
-		}
-		if files[rel], err = os.ReadFile(path); err != nil {
-			return nil, "", err
-		}
+	if b.Kind == importer.Cavern {
+		return files, filepath.Base(b.File)
 	}
-	return files, filepath.Base(b.File), nil
+	return files, addMade(files, strconv.Itoa(b.Rate), b)
 }
 
 // addMade adds the files for one sample rate in a folder, and returns the main one.
@@ -271,10 +255,7 @@ func (l *Library) add(e *Entry, b *importer.Bundle) error {
 	if len(e.Versions) > 0 {
 		n = e.Versions[len(e.Versions)-1].Number + 1
 	}
-	files, main, err := contents(b)
-	if err != nil {
-		return err
-	}
+	files, main := contents(b)
 	v := Version{Number: n, Kind: b.Kind, Imported: time.Now().Round(time.Second), Source: b.File, File: main, Sums: map[string]string{}}
 	dir := filepath.Join(l.dir, e.ID, fmt.Sprintf("v%d", n))
 	// A folder without an entry in profile.json is the rest of a failed import.
@@ -282,6 +263,9 @@ func (l *Library) add(e *Entry, b *importer.Bundle) error {
 		return err
 	}
 	for rel, data := range files {
+		if !utf8.ValidString(rel) { // profile.json could not name it
+			return fmt.Errorf("the name of %s has letters in an old encoding. Rename the file", importer.Clean(rel))
+		}
 		to := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 			return err
@@ -319,7 +303,7 @@ func own(p *importer.Profile, dir string, v Version) error {
 	for _, chain := range p.Channels {
 		for _, f := range chain {
 			if rel, err := filepath.Rel(dir, f.Path); f.Path != "" && (err != nil || v.Sums[rel] == "") {
-				return fmt.Errorf("the export refers to %s by its full path, only names relative to the .yml file are supported", f.Path)
+				return fmt.Errorf("the export refers to %s by its full path, only names relative to the .yml file are supported", importer.Clean(f.Path))
 			}
 		}
 	}

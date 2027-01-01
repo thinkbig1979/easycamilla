@@ -270,8 +270,8 @@ func (s *appState) preview(paths []string, old *library.Entry, done func()) {
 		replace := func(src importer.Source) {
 			s.background("Importing", func() error { _, err := s.app.Backend.Reimport(old.ID, src); return err }, done)
 		}
-		if old != nil && v.Kind == importer.Cavern {
-			replace(src) // nothing to ask
+		if old != nil && v.Kind == importer.Cavern && len(v.Unused) == 0 {
+			replace(src) // nothing to ask, and nothing to tell
 			return
 		}
 		overlay.ShowDialog(s.Context(), func(dismiss func()) gowaku.Widget {
@@ -339,15 +339,18 @@ func (d *importDialogState) Build(ctx gowaku.BuildContext) gowaku.Widget {
 	if len(v.Sides) == 2 {
 		ready = d.left != ""
 		choose := func(s string) { d.SetState(func() { d.left = s }) }
+		labels := importer.Labels(v.Sides)
 		if v.Ask {
 			rows = append(rows, label("Which filter is for the left speaker?", th.Text.Headline, th.Color.Ink),
-				control.RadioGroup[string]{Label: "Left speaker", Value: d.left, OnChange: choose, Options: []control.RadioOption[string]{{Value: v.Sides[0], Label: importer.Clean(v.Sides[0])}, {Value: v.Sides[1], Label: importer.Clean(v.Sides[1])}}})
+				control.RadioGroup[string]{Label: "Left speaker", Value: d.left, OnChange: choose, Options: []control.RadioOption[string]{{Value: v.Sides[0], Label: labels[0]}, {Value: v.Sides[1], Label: labels[1]}}})
 		}
 		if right := v.Sides[0]; ready {
 			if right == d.left {
 				right = v.Sides[1]
+				rows = append(rows, line("Left: "+labels[0]), line("Right: "+labels[1]))
+			} else {
+				rows = append(rows, line("Left: "+labels[1]), line("Right: "+labels[0]))
 			}
-			rows = append(rows, line("Left: "+importer.Clean(d.left)), line("Right: "+importer.Clean(right)))
 			if !v.Ask {
 				rows = append(rows, basic.Row{Children: []gowaku.Widget{button("Swap left and right", control.ButtonNormal, func() { choose(right) })}})
 			}
@@ -359,21 +362,25 @@ func (d *importDialogState) Build(ctx gowaku.BuildContext) gowaku.Widget {
 	for _, f := range v.Facts {
 		rows = append(rows, line(f))
 	}
-	if n := len(v.Ignored); n > 0 {
-		title := fmt.Sprintf("%d lines do nothing, as in other programs:", n)
-		if n == 1 {
-			title = "1 line does nothing, as in other programs:"
+	several := func(list []string, one, more string) {
+		if len(list) == 0 {
+			return
+		}
+		if len(list) > 1 {
+			one = fmt.Sprintf(more, len(list))
 		}
 		var lines []gowaku.Widget
-		for _, l := range v.Ignored {
+		for _, l := range list {
 			lines = append(lines, label(l, th.Text.Caption, th.Color.Ink2))
 		}
-		var list gowaku.Widget = column(lines...)
-		if n > 4 { // the buttons must stay on screen
-			list = basic.SizedBox{Height: 96, Child: basic.Scroll{Child: list}}
+		var box gowaku.Widget = column(lines...)
+		if len(list) > 4 { // the buttons must stay on screen
+			box = basic.SizedBox{Height: 96, Child: basic.Scroll{Child: box}}
 		}
-		rows = append(rows, line(title), list)
+		rows = append(rows, line(one), box)
 	}
+	several(v.Unused, "1 file is not used:", "%d files are not used:")
+	several(v.Ignored, "1 line does nothing, as in other programs:", "%d lines do nothing, as in other programs:")
 	for _, n := range v.Warnings {
 		rows = append(rows, control.InfoBar{Open: true, Severity: control.SeverityWarning, Title: "Note", Message: n + "."})
 	}

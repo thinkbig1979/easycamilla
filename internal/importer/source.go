@@ -49,7 +49,7 @@ type Original struct {
 type Bundle struct {
 	*Profile
 	Kind      Kind
-	Originals []Original // not for a Cavern export: its files are in the Profile
+	Originals []Original // of a Cavern export, the .yml goes first
 	// Sides are the two filters of a WAV import, or the names of two text files,
 	// the left one first. Ask is set if that order is not certain, and nobody was
 	// asked yet.
@@ -62,6 +62,9 @@ type Bundle struct {
 	// the filters can be made for other sample rates too.
 	Ignored []string
 	Facts   []string // what each side gets
+	// Unused are files that the user gave, or that lie in the folder, and that
+	// could have been a correction or a part of it. With the reason.
+	Unused  []string
 	AnyRate bool
 	// Converted is the sample rate of the WAV files, if that is another one.
 	Converted int
@@ -73,8 +76,14 @@ var ErrSides = errors.New("the names do not say which filter is for the left spe
 // ErrBoth is returned if the user must say that one filter is for both sides.
 var ErrBoth = errors.New("this is one filter, and the file does not say that it is for both sides")
 
-// Limit for files that can come from anywhere. See maxSeconds for their length.
+// Limit for files that can come from anywhere, and for all of an import
+// together. See maxSeconds for their length.
 const maxWavBytes = 64 << 20
+
+var (
+	errTogether = fmt.Errorf("together, the files are larger than %d MB", maxWavBytes>>20)
+	errNothing  = errors.New("there is nothing to answer with -left or -both: -left chooses between two filters, and -both is for one WAV filter")
+)
 
 // Open reads and checks a correction. It changes nothing.
 func Open(src Source) (*Bundle, error) {
@@ -97,13 +106,7 @@ func showable(err error, files []string) error {
 			s = strings.ReplaceAll(s, name, clean(name))
 		}
 	}
-	s = strings.Map(func(r rune) rune {
-		if r != '\n' && unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
-	if s == err.Error() {
+	if s = Printable(s); s == err.Error() {
 		return err
 	}
 	return errors.New(s)
@@ -115,11 +118,19 @@ func open(src Source) (b *Bundle, files []string, err error) {
 		return nil, files, err
 	}
 	if kind == Cavern {
-		p, err := Load(files[0])
+		if src.Left != "" || src.Both {
+			return nil, files, errNothing
+		}
+		p, read, err := load(files[0])
+		if err == nil {
+			err = checkExport(p)
+		}
 		if err != nil {
 			return nil, files, err
 		}
-		return &Bundle{Profile: p}, files, nil
+		b = &Bundle{Profile: p, Originals: read}
+		b.Unused = unused(src.Paths, b)
+		return b, files, nil
 	}
 	if kind == Text {
 		b, err = openTexts(only(files, isText), only(files, isWav), src)
@@ -130,6 +141,7 @@ func open(src Source) (b *Bundle, files []string, err error) {
 		return nil, files, err
 	}
 	b.Kind, b.Name, b.File = kind, name, files[0]
+	b.Unused = unused(src.Paths, b)
 	return b, files, nil
 }
 
@@ -307,22 +319,64 @@ func inFolder(dir string) (files []string, err error) {
 	return files, err
 }
 
+// unused names the files that could have been a correction, and are not in it.
+// A single file is a choice: nothing is missing.
+func unused(paths []string, b *Bundle) (list []string) {
+	folder := filepath.Dir(b.File)
+	if len(paths) == 1 {
+		if info, err := os.Stat(paths[0]); err != nil || !info.IsDir() {
+			return nil
+		}
+		paths, _ = inFolder(paths[0])
+	}
+	for _, p := range paths {
+		if p, _ = filepath.Abs(p); isYml(p) || slices.ContainsFunc(b.Originals, func(o Original) bool {
+			return o.Name == filepath.Base(p) || filepath.Join(folder, filepath.FromSlash(o.Name)) == p
+		}) {
+			continue
+		}
+		name, main := clean(filepath.Base(p)), clean(filepath.Base(b.File))
+		if isWav(p) {
+			list = append(list, name+": "+main+" does not use it")
+			continue
+		}
+		switch on, off, err := switchedOn(p); {
+		case err != nil:
+			list = append(list, Printable(err.Error()))
+		case on:
+			list = append(list, name+": "+main+" goes first")
+		case off:
+			list = append(list, name+": all its filters are switched off")
+		}
+	}
+	if more := len(list) - maxListed; more > 0 {
+		list = append(list[:maxListed], fmt.Sprintf("And %d more files", more))
+	}
+	return list
+}
+
+// switchedOn tells if a text file has filters: on, or only ones that are off.
+func switchedOn(path string) (on, off bool, err error) {
+	raw, err := readFile(path, maxTextBytes)
+	if err != nil {
+		return false, false, err
+	}
+	lines, err := decode(raw)
+	if err != nil {
+		return false, false, fmt.Errorf("%s: %w", clean(filepath.Base(path)), err)
+	}
+	return slices.ContainsFunc(lines, isCommand), slices.ContainsFunc(lines, func(l string) bool { return isCommand(strings.TrimLeft(l, "# \t")) }), nil
+}
+
 // withFilters finds the text files with EQ filters. Files in which all of them
 // are switched off count only if there is nothing else.
 func withFilters(texts []string, wavs bool) []string {
 	var on, off []string
 	for _, p := range texts {
-		raw, err := readFile(p, maxTextBytes)
-		if err != nil {
-			continue // it cannot be chosen, and the rest may be fine
-		}
-		lines, err := decode(raw)
-		if err != nil {
-			continue
-		}
-		if slices.ContainsFunc(lines, isCommand) {
+		// One with an error cannot be chosen, and the rest may be fine: see unused.
+		if isOn, isOff, _ := switchedOn(p); isOn {
 			on = append(on, p)
-		} else if slices.ContainsFunc(lines, func(l string) bool { return isCommand(strings.TrimLeft(l, "# \t")) }) {
+		} else if isOff {
 			off = append(off, p)
 		}
 	}
@@ -403,10 +457,17 @@ func cutSide(name string) (rest string, side int) {
 			i++
 		}
 	}
-	if side, ok := sideNames[strings.ToLower(name[i:])]; ok {
-		return strings.TrimRightFunc(name[:i], split), side
+	side, ok := sideNames[strings.ToLower(name[i:])]
+	if !ok {
+		return name, -1
 	}
-	return name, -1
+	rest = strings.TrimRightFunc(name[:i], split)
+	// "L+R" and "left and right" are both sides.
+	before := strings.TrimSuffix(strings.ToLower(rest), " and")
+	if _, other := cutSide(before); other >= 0 && other != side {
+		return name, -1
+	}
+	return rest, side
 }
 
 // readFile reads a file of the user, but not one that never ends.
@@ -440,11 +501,11 @@ func readFir(name string, b []byte) (channels [][]float64, rate int, err error) 
 	if err != nil {
 		return nil, 0, fmt.Errorf("%s: %w", name, err)
 	}
-	if w.rate < 8000 || w.rate > 768000 {
+	if w.rate < minRate || w.rate > maxRate {
 		return nil, 0, fmt.Errorf("%s has a sample rate of %d Hz", name, w.rate)
 	}
-	if w.frames() > maxSeconds*w.rate || w.frames() > maxMade {
-		return nil, 0, fmt.Errorf("%s lasts %.1f seconds, a filter lasts at most %d. This looks like a recording", name, float64(w.frames())/float64(w.rate), maxSeconds)
+	if err := checkLength(name, w.frames(), w.rate); err != nil {
+		return nil, 0, err
 	}
 	if w.channels > 8 {
 		return nil, 0, fmt.Errorf("%s has %d channels", name, w.channels)
@@ -457,6 +518,15 @@ func readFir(name string, b []byte) (channels [][]float64, rate int, err error) 
 		channels = append(channels, taps)
 	}
 	return channels, w.rate, nil
+}
+
+func checkLength(name string, samples, rate int) error {
+	if seconds := float64(samples) / float64(rate); samples > maxSeconds*rate {
+		return fmt.Errorf("%s lasts %.1f seconds, a filter lasts at most %d. This looks like a recording", name, seconds, maxSeconds)
+	} else if samples > maxMade {
+		return fmt.Errorf("%s has %d samples, and the limit is %d. That is %.1f seconds at %g kHz", name, samples, maxMade, seconds, float64(rate)/1000)
+	}
+	return nil
 }
 
 // checkLevel refuses what no correction does, before it reaches CamillaDSP or
@@ -488,7 +558,7 @@ func openTexts(files, wavs []string, src Source) (*Bundle, error) {
 		} else if src.Both {
 			return nil, errTwoFilters
 		}
-		swap, unclear, err := whichIsLeft(files, names, [][]string{{names[0], clean(names[0])}, {names[1], clean(names[1])}}, src.Left)
+		swap, unclear, err := whichIsLeft(files, names, src.Left)
 		if err != nil {
 			return nil, err
 		}
@@ -505,6 +575,9 @@ func openTexts(files, wavs []string, src Source) (*Bundle, error) {
 		if err := forOneSide(names[0]); err != nil {
 			return nil, err
 		}
+	}
+	if len(files) == 1 && (src.Left != "" || src.Both) {
+		return nil, errNothing
 	}
 	b, err := t.bundle(src.Rate)
 	if err != nil {
@@ -571,14 +644,17 @@ var errTwoFilters = errors.New("there are two filters here, one for each side. O
 
 // whichIsLeft finds out if the second filter is the left one: from the answer
 // of the user, otherwise from the names of two files. ask is set if neither
-// says it. answers are what the user can call each filter.
-func whichIsLeft(files, sides []string, answers [][]string, left string) (swap, ask bool, err error) {
+// says it. The answer is a real name, or else what the user saw. For the
+// channels of one file it can also be 1 or 2.
+func whichIsLeft(files, sides []string, left string) (swap, ask bool, err error) {
 	if left != "" {
-		i := slices.IndexFunc(answers, func(a []string) bool { return slices.Contains(a, left) })
-		if i < 0 {
-			return false, false, fmt.Errorf("%q is not one of the filters: %s", left, strings.Join(sides, ", "))
+		labels := Labels(sides)
+		for _, names := range [][]string{sides, labels, {"1", "2"}} {
+			if i := slices.Index(names, left); i >= 0 && (names[0] != "1" || len(files) == 1) {
+				return i == 1, false, nil
+			}
 		}
-		return i == 1, false, nil
+		return false, false, fmt.Errorf("%q is not one of the filters: %s", left, strings.Join(labels, ", "))
 	}
 	if len(files) != 2 {
 		return false, false, nil
@@ -594,8 +670,7 @@ func whichIsLeft(files, sides []string, answers [][]string, left string) (swap, 
 func openWavs(files []string, src Source) (*Bundle, error) {
 	b := &Bundle{}
 	var taps [][]float64
-	var answers [][]string // what the user can call each filter
-	rate := 0
+	rate, size := 0, 0
 	for _, path := range files {
 		name := filepath.Base(path)
 		for _, o := range b.Originals {
@@ -606,6 +681,9 @@ func openWavs(files []string, src Source) (*Bundle, error) {
 		data, err := readFile(path, maxWavBytes)
 		if err != nil {
 			return nil, err
+		}
+		if size += len(data); size > maxWavBytes {
+			return nil, errTogether
 		}
 		channels, r, err := readFir(name, data)
 		if err != nil {
@@ -627,24 +705,26 @@ func openWavs(files []string, src Source) (*Bundle, error) {
 		}
 		b.Originals = append(b.Originals, Original{name, data})
 		for ch := range channels {
-			side, answer := name, []string{name, clean(name)}
+			side := name
 			if len(channels) == 2 {
 				side = fmt.Sprintf("%s, channel %d", name, ch+1)
-				answer = []string{side, clean(side), fmt.Sprint(ch + 1)}
 			}
 			if err := checkLevel(side, channels[ch]); err != nil {
 				return nil, err
 			}
-			b.Sides, answers, taps = append(b.Sides, side), append(answers, answer), append(taps, channels[ch])
+			b.Sides, taps = append(b.Sides, side), append(taps, channels[ch])
 		}
 	}
 	if len(taps) == 1 {
+		if src.Left != "" {
+			return nil, errNothing
+		}
 		b.AskBoth = !src.Both
 		taps = append(taps, taps[0])
 	} else if src.Both {
 		return nil, errTwoFilters
 	}
-	swap, ask, err := whichIsLeft(files, b.Sides, answers, src.Left)
+	swap, ask, err := whichIsLeft(files, b.Sides, src.Left)
 	if err != nil {
 		return nil, err
 	}

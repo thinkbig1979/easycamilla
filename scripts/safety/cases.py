@@ -1241,8 +1241,35 @@ def pipewire_restart_at_another_rate():
     same_sound("a state without a level", before, True)
 
 
+def hostile_export():
+    """An export that names a device, and one with names that a terminal would obey."""
+    audio.start()
+    sink("speaker", 50)
+    prepare("speaker")
+
+    def changed(folder, old, new):
+        export(folder, 0.5)
+        text = open(folder + "/x.yml").read()
+        open(folder + "/x.yml", "w").write(text.replace(old, new))
+        return folder
+
+    start = time.time()
+    code, out = app("check", changed("/tmp/zero", "x FL.wav", "/dev/zero"))
+    check("a device as a WAV file is refused at once", code == 1 and "full path" in out and time.time() - start < 3, f"{time.time() - start:.1f} s, {out}")
+    wild = changed("/tmp/wild", "FL:\n", '"a\\e[31mRED":\n')
+    text = open(wild + "/x.yml").read()
+    open(wild + "/x.yml", "w").write(text.replace("[FL]", '["a\\e[31mRED"]'))
+    for command in ("check", "import"):
+        code, out = app(command, wild)
+        check(f"{command}: nothing for the terminal to obey", code == 0 and "\x1b" not in out, repr(out))
+    code, out = app("import", changed("/tmp/gone", "filename: x FL.wav", 'filename: "a\\e[31mRED.wav"'))
+    check("an error: nothing for the terminal to obey", code == 1 and "\x1b" not in out, repr(out))
+    code, out = app("-both", "check", "/tmp/Room")
+    says("an answer without a question", out, "nothing to answer")
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, login_at_another_rate, pipewire_restart_at_another_rate, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, hostile_export, login_at_another_rate, pipewire_restart_at_another_rate, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

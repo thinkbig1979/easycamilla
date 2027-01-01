@@ -86,6 +86,7 @@ func command(line string) (name, value, wrong string) {
 var (
 	numbered = regexp.MustCompile(`(?i)^filter\s*\d*$`)
 	switched = regexp.MustCompile(`^(ON|OFF)\b`)
+	off      = regexp.MustCompile(`^OFF\s+(?:[^N]|N[^o])`) // OFF with a filter, not OFF None
 )
 
 // place is a line of a text file. The file has no name if it is the only one.
@@ -100,6 +101,9 @@ func (p place) String() string {
 	}
 	return fmt.Sprintf("line %d of %s", p.line, clean(p.file))
 }
+
+// title is the place at the start of a line on screen.
+func (p place) title() string { return "L" + p.String()[1:] }
 
 func lineError(at place, format string, a ...any) error {
 	return fmt.Errorf("%v: %w", at, fmt.Errorf(format, a...))
@@ -146,7 +150,11 @@ type texts struct {
 	dir   string   // where the names of files count from
 	stack []string // the files that are being read, the main one first
 
-	size, lines, includes, files, points, curves int // for the limits
+	dots    int    // frequencies with a dot for the thousands
+	dot     string // the first one, for the user
+	samples string // the first place with a delay in samples
+
+	size, lines, includes, files, points, curves, bytes int // for the limits
 }
 
 // decode returns the lines of a text file from any system.
@@ -161,6 +169,13 @@ func decode(raw []byte) ([]string, error) {
 		}
 		var u []uint16
 		for raw = raw[2:]; len(raw) >= 2; raw = raw[2:] {
+			u = append(u, order.Uint16(raw))
+		}
+		s = string(utf16.Decode(u))
+	case wide(raw) != nil:
+		order := wide(raw)
+		var u []uint16
+		for ; len(raw) >= 2; raw = raw[2:] {
 			u = append(u, order.Uint16(raw))
 		}
 		s = string(utf16.Decode(u))
@@ -184,10 +199,53 @@ func decode(raw []byte) ([]string, error) {
 	return lines, nil
 }
 
+// wide recognises UTF-16 without a mark, if that is certain: in a file with
+// filters, nearly every second byte is zero, and no other one. Otherwise nil.
+func wide(raw []byte) binary.ByteOrder {
+	var zeros [2]int
+	for i, b := range raw {
+		if b == 0 {
+			zeros[i%2]++
+		}
+	}
+	switch most := len(raw) / 2 * 9 / 10; {
+	case len(raw) < 16 || len(raw)%2 != 0:
+		return nil
+	case zeros[0] == 0 && zeros[1] >= most:
+		return binary.LittleEndian
+	case zeros[1] == 0 && zeros[0] >= most:
+		return binary.BigEndian
+	}
+	return nil
+}
+
 // Clean makes a name from a file fit to show in a window or a terminal.
 func Clean(s string) string { return clean(s) }
 
-// clean makes a line fit to show: no control characters, and not too long.
+// Labels are names to choose from, fit to show, and never the same.
+func Labels(names []string) (list []string) {
+	for _, n := range names {
+		list = append(list, clean(n))
+	}
+	if len(list) == 2 && list[0] == list[1] {
+		list[0] += " (1)"
+		list[1] += " (2)"
+	}
+	return list
+}
+
+// Printable takes out what a terminal would obey, and keeps the lines.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// clean makes a line fit to show: no control characters, and not too long. It
+// keeps both ends, because the side is at the end of a name.
 func clean(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if r == '\t' {
@@ -198,7 +256,7 @@ func clean(s string) string {
 		return r
 	}, s)
 	if r := []rune(s); len(r) > 120 {
-		s = string(r[:120]) + "..."
+		s = string(r[:60]) + "..." + string(r[len(r)-57:])
 	}
 	return strings.TrimSpace(s)
 }
@@ -242,6 +300,9 @@ func (t *texts) keep(o Original) error {
 			}
 			return nil
 		}
+	}
+	if t.bytes += len(o.Data); t.bytes > maxWavBytes {
+		return errTogether
 	}
 	t.originals = append(t.originals, o)
 	return nil
@@ -305,8 +366,7 @@ func (t *texts) read(lines []string, start []int) (on []int, loose string, err e
 			at.file = file
 		}
 		ignore := func(format string, a ...any) {
-			s := at.String()
-			t.ignored = append(t.ignored, strings.ToUpper(s[:1])+s[1:]+fmt.Sprintf(format, a...))
+			t.ignored = append(t.ignored, at.title()+fmt.Sprintf(format, a...))
 		}
 		if line = strings.TrimSpace(line); line == "" {
 			continue
@@ -406,14 +466,24 @@ func (t *texts) read(lines []string, start []int) (on []int, loose string, err e
 			if err != nil || d.value < 0 {
 				return nil, "", lineError(at, "%q is not a delay. Expected, for example: Delay: 2.5 ms", clean(value))
 			}
+			if !d.ms && t.samples == "" {
+				t.samples = at.title()
+			}
 			each(func(_ int, c *chain) { c.delays = append(c.delays, d) })
 		case "Filter":
 			f, err := filter(value)
 			if err != nil {
 				return nil, "", lineError(at, "%w", err)
 			} else if f == nil {
-				t.off++
+				if t.off++; off.MatchString(value) { // not the empty ones of Room EQ Wizard
+					ignore(", switched off: %s", clean(line))
+				}
 				continue
+			}
+			if f.dot != "" {
+				if t.dots++; t.dots == 1 {
+					t.dot = fmt.Sprintf("%s: %s Hz is read as %g Hz", at.title(), f.dot, f.fc)
+				}
 			}
 			f.place = at
 			each(func(_ int, c *chain) { c.filters = append(c.filters, *f) })
@@ -534,7 +604,7 @@ var (
 	digits    = regexp.MustCompile(`^[+-]?\d+([.,]\d*)?([eE][+-]?\d+)?$|^[+-]?[.,]\d+$`)
 	thousands = regexp.MustCompile(`^\d+\.\d{3}$`)
 	unclear   = regexp.MustCompile(`^(\d{1,3}),(\d{3})$`)
-	glued     = regexp.MustCompile(`^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)(dB|Hz|ms|samples)$`)
+	glued     = regexp.MustCompile(`^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)((?i)dB|Hz|ms|samples)$`)
 )
 
 // number reads a number, with a dot or a comma.
@@ -584,7 +654,7 @@ func words(value string) (list []string) {
 // amount reads a number with its unit, and nothing else.
 func amount(value, unit string) (float64, error) {
 	w := words(value)
-	if len(w) != 2 || w[1] != unit {
+	if len(w) != 2 || !strings.EqualFold(w[1], unit) {
 		return 0, fmt.Errorf("%q has no number in %s", clean(value), unit)
 	}
 	if unit == "dB" {
@@ -630,7 +700,7 @@ func filter(value string) (*eqFilter, error) {
 	f := &eqFilter{kind: t.kind}
 	kind := w[1]
 	w = w[2:]
-	if len(w) >= 2 && w[1] == "dB" { // LSC 6 dB Fc ...
+	if len(w) >= 2 && strings.EqualFold(w[1], "dB") { // LSC 6 dB Fc ...
 		v, err := decibels(w[0])
 		if err != nil {
 			return nil, err
@@ -646,7 +716,7 @@ func filter(value string) (*eqFilter, error) {
 	for len(w) > 0 {
 		key := w[0]
 		if key == "T60" { // a remark of Room EQ Wizard: T60 target 100 ms
-			if w = w[1:]; len(w) >= 3 && w[0] == "target" && w[2] == "ms" {
+			if w = w[1:]; len(w) >= 3 && w[0] == "target" && strings.EqualFold(w[2], "ms") {
 				w = w[3:]
 			}
 			continue
@@ -662,7 +732,7 @@ func filter(value string) (*eqFilter, error) {
 		seen[key] = true
 		w = w[1:]
 		if key == "BW" { // the unit comes first
-			if len(w) == 0 || w[0] != u {
+			if len(w) == 0 || !strings.EqualFold(w[0], u) {
 				return nil, errors.New("only a bandwidth in octaves is supported: BW Oct 0.5")
 			}
 			w, u = w[1:], ""
@@ -674,12 +744,15 @@ func filter(value string) (*eqFilter, error) {
 		if read == nil {
 			read = number
 		}
+		if key == "Fc" && thousands.MatchString(w[0]) {
+			f.dot = w[0]
+		}
 		v, err := read(w[0])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 		if w = w[1:]; u != "" {
-			if len(w) == 0 || w[0] != u {
+			if len(w) == 0 || !strings.EqualFold(w[0], u) {
 				return nil, fmt.Errorf("%s must be in %s", key, u)
 			}
 			w = w[1:]
@@ -778,6 +851,16 @@ func (t *texts) bundle(rate int) (b *Bundle, err error) {
 	default:
 		b.Facts = []string{"Left: " + left, "Right: " + right}
 	}
+	if t.dots > 0 {
+		if t.dots > 1 {
+			t.dot += fmt.Sprintf(", and %d more like it", t.dots-1)
+		}
+		b.Facts = append(b.Facts, t.dot)
+	}
+	if t.samples != "" && t.own == 0 { // with WAV files, it keeps its time
+		b.AnyRate = false
+		b.Facts = append(b.Facts, t.samples+": a delay in samples lasts another time at another sample rate")
+	}
 	return b, nil
 }
 
@@ -829,6 +912,9 @@ func (c chain) side(rate, own int, wavs map[string][][]float64) (s side, err err
 			return s, fmt.Errorf("the delay is longer than %d seconds", maxDelay)
 		}
 	}
+	if d := s.delay + s.room; d > maxDelaySamples {
+		return s, tooLate(float64(d), rate)
+	}
 	return s, nil
 }
 
@@ -845,32 +931,49 @@ func beside(dir, name string, text bool) (o Original, err error) {
 	if fullPath.MatchString(name) {
 		return o, fmt.Errorf("%s is a full path. Put the %s in the folder of the text file, and write the line with only its name", clean(name), what)
 	}
-	outside := fmt.Errorf("%s is outside the folder of the text file", clean(name))
 	o.Name = filepath.ToSlash(filepath.Clean(strings.ReplaceAll(name, `\`, "/")))
-	if !filepath.IsLocal(o.Name) {
-		return o, outside
-	}
 	// An included file is copied and its lines are shown, so it cannot be just
 	// any file of the user.
-	if text && !isText(o.Name) {
+	if text && filepath.IsLocal(o.Name) && !isText(o.Name) {
 		return o, fmt.Errorf("%s is not a .txt file", clean(name))
+	}
+	o.Data, err = readIn(dir, o.Name, limit)
+	if errors.Is(err, os.ErrNotExist) {
+		err = fmt.Errorf("%s does not exist in the folder of the text file", clean(name))
+	} else if errors.Is(err, errOutside) {
+		err = fmt.Errorf("%s is outside the folder of the text file", clean(name))
+	}
+	return o, err
+}
+
+var errOutside = errors.New("outside the folder")
+
+// readIn reads a file in a folder or below it. The system itself refuses a path
+// that leaves the folder, also through a symbolic link.
+func readIn(dir, name string, limit int64) ([]byte, error) {
+	if !filepath.IsLocal(name) {
+		return nil, errOutside
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return o, err
+		return nil, err
 	}
 	defer root.Close()
-	f, err := root.OpenFile(o.Name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return o, fmt.Errorf("%s does not exist in the folder of the text file", clean(name))
-	} else if err != nil && strings.Contains(err.Error(), "escapes") {
-		return o, outside
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil && strings.Contains(err.Error(), "escapes") {
+		return nil, errOutside
 	} else if err != nil {
-		return o, err
+		return nil, err
 	}
 	defer f.Close()
-	o.Data, err = readAll(f, limit)
-	return o, err
+	return readAll(f, limit)
+}
+
+func milliseconds(v float64) string {
+	if v >= 100 { // %g would write 4e+03
+		return fmt.Sprintf("%.0f ms", v)
+	}
+	return fmt.Sprintf("%.2g ms", v)
 }
 
 // describe tells what a side gets. The delay is in ms, for a sample rate.
@@ -899,7 +1002,7 @@ func (c chain) describe(wavs map[string][][]float64, delay int, rate int) string
 		parts = append(parts, fmt.Sprintf("volume %+.3g dB", c.preamp))
 	}
 	if delay > 0 {
-		parts = append(parts, fmt.Sprintf("delay %.2g ms", float64(delay)/float64(rate)*1000))
+		parts = append(parts, "delay "+milliseconds(float64(delay)/float64(rate)*1000))
 	}
 	if len(c.from) > 0 {
 		parts = append(parts, "with "+list(c.from))

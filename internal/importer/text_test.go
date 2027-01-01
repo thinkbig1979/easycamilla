@@ -116,7 +116,7 @@ func TestChannelsPreampAndDelay(t *testing.T) {
 	if len(b.Channels[0]) != 1 || b.Channels[1][1].Delay != 7+3 {
 		t.Errorf("delay: %+v", b.Channels[1][1:])
 	}
-	if b.Kind != Text || b.Name != "eq" || !b.AnyRate || b.Rate != 48000 {
+	if b.Kind != Text || b.Name != "eq" || b.AnyRate || b.Rate != 48000 {
 		t.Errorf("%+v", b)
 	}
 	if b = mustText(t, 96000, "Delay: 0.145833333333333 ms\nDelay: 7 samples"); b.Channels[0][1].Delay != 14+7 {
@@ -562,8 +562,9 @@ func BenchmarkLongest(b *testing.B) {
 func TestTextTellsWhatItDoes(t *testing.T) {
 	for s, want := range map[string][]string{
 		"Preamp: -6 dB\nFilter: ON LP Fc 100 Hz\nFilter: ON HP Fc 20 Hz\nDelay: 1 ms": {"Both sides: 2 filters, volume -6 dB, delay 1 ms"},
-		"Channel: L\nFilter: ON LP Fc 100 Hz\nDelay: 7 samples":                       {"Left: 1 filter, delay 0.15 ms", "Right: no change"},
-		"Preamp: 3 dB\nChannel: R\nPreamp: -1.5 dB":                                   {"Left: volume +3 dB", "Right: volume +1.5 dB"},
+		"Channel: L\nFilter: ON LP Fc 100 Hz\nDelay: 7 samples":                       {"Left: 1 filter, delay 0.15 ms", "Right: no change", "Line 3: a delay in samples lasts another time at another sample rate"},
+		"Delay: 4000 ms": {"Both sides: delay 4000 ms"},
+		"Preamp: 3 dB\nChannel: R\nPreamp: -1.5 dB": {"Left: volume +3 dB", "Right: volume +1.5 dB"},
 	} {
 		if b := mustText(t, 48000, s); !slices.Equal(b.Facts, want) {
 			t.Errorf("%q: %q, want %q", s, b.Facts, want)
@@ -580,7 +581,7 @@ func TestTextTellsWhatItDoes(t *testing.T) {
 func TestFilesOfOtherPrograms(t *testing.T) {
 	for name, want := range map[string]struct{ fact, ignored string }{
 		"autoeq/HD 600 ParametricEQ.txt": {"Both sides: 10 filters, volume -6.3 dB", ""},
-		"rew-style.txt":                  {"Both sides: 5 filters", "Line 1: Filter Settings file|Line 3: Room EQ V5.31.3|Line 4: Dated: 1 Jan 2027 12:00:00|Line 6: Notes:|Line 8: Equaliser: Generic|Line 9: Average 1"},
+		"rew-style.txt":                  {"Both sides: 5 filters", "Line 1: Filter Settings file|Line 3: Room EQ V5.31.3|Line 4: Dated: 1 Jan 2027 12:00:00|Line 6: Notes:|Line 8: Equaliser: Generic|Line 9: Average 1|Line 16, switched off: Filter  7: OFF PK       Fc  100.0 Hz  Gain  12.00 dB  Q  1.000"},
 	} {
 		b, err := Open(Source{Paths: []string{filepath.Join("testdata", name)}})
 		if err != nil || b.Facts[0] != want.fact || strings.Join(b.Ignored, "|") != want.ignored {

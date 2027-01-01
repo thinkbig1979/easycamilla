@@ -116,6 +116,9 @@ func curveFIR(curves []curve, rate int) ([]float64, error) {
 		for _, c := range curves {
 			c.addTo(gains, step)
 		}
+		if slices.Max(gains) > maxDB {
+			return nil, lineError(curves[0].place, "the curves are too loud to be a correction")
+		}
 		taps := minimumPhase(gains)[:n]
 		// Cutting it off gives ripple. Fading the second half does not.
 		for i := n / 2; i < n; i++ {

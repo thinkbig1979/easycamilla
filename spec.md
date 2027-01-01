@@ -132,7 +132,9 @@ One window, no navigation. Secondary functions open as dialogs.
 
 In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. Then comes a text file with at least one command, and then WAV files. A text file that includes all the others goes first, and two text files that are clearly left and right are a pair. If a folder or a drop holds more than one correction, such as the results of AutoEq for one headphone, the app does not choose. It lists them, with the sample rate of each WAV file and which one fits the system, and asks for one of them. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
 
-If a file contains anything the app cannot carry over exactly, the import stops and names it. Nothing is dropped silently.
+If a file contains anything the app cannot carry over exactly, the import stops and names it. Nothing is dropped silently. Files that could have been part of the correction and are not used, such as a text file in which all filters are switched off, are listed with the reason. That holds for a folder or several files, not for one file that the user chose.
+
+If two names look the same on screen, they get a number. A long name keeps its end, because the side is there. In the terminal, `-left` and `-both` without a question to answer are an error.
 
 ### 4.2 Steps
 1. Parse the file. Accept both `channel: n` and `channels: [n]`.
@@ -149,7 +151,9 @@ Corrections other than a Cavern export are stored twice: the files of the user, 
 | --- | --- |
 | All referenced files exist and are readable | Block |
 | WAV has samples, all finite, not all zero | Block |
-| WAV without `.yml`: at most 64 MB, 6 seconds, 8 to 768 kHz, and a sum of the samples between -100 and +100 dB | Block |
+| All files of an import together are at most 64 MB, a `.yml` or text file 4 MB, and the filters of one side 6 seconds and 1,048,576 samples, at 8 to 768 kHz | Block |
+| Files are regular files in the folder of the main file or below it. This is checked before they are read | Block |
+| WAV without `.yml`: the sum of the samples lies between -100 and +100 dB | Block |
 | WAV sample rate equals the rate of the audio system | Convert, see 4.5, and say so |
 | Channel count and indexes fit the system | Block |
 | Labels agree with indexes (FL = 0, FR = 1) | Block |
@@ -167,7 +171,8 @@ The notation is that of Equalizer APO, which other programs write too. Our reade
 
 - Several preamps and delays add up. Each delay is rounded to a sample.
 - Defaults: Q 0.7071 for LP, HP and BP, Q 30 for NO, and a slope of 0.9 (10.8 dB) for a shelf. `Fc` is the centre of a shelf, except for LS and HS with a slope or a Q: then it is the corner.
-- A frequency such as `1.250`, with a dot before exactly three last digits, is 1250 Hz, because Room EQ Wizard writes thousands like that in some countries. `1,250` can mean two things, so it is refused.
+- A frequency such as `1.250`, with a dot before exactly three last digits, is 1250 Hz, because Room EQ Wizard writes thousands like that in some countries. `1,250` can mean two things, so it is refused. The dialog says what was read.
+- Units can be in any case, such as `db`.
 - `Convolution` takes a WAV file from the folder of the text file, or from a folder in it. The system itself refuses a path that leaves it, also through a symbolic link. The channels of the file are dealt out over the selected sides.
 
 - `GraphicEQ` gives gains at frequencies, in any order. Between two points the gain in dB is a straight line on a logarithmic frequency scale, and it is flat outside them. Gains below -100 dB count as -100 dB. A dot is always a decimal mark here.
@@ -182,17 +187,17 @@ The notation is that of Equalizer APO, which other programs write too. Our reade
 - An included file that chooses another channel, while it is included for one side.
 - `Include` or `Convolution` in an included file from another folder: it is not clear from which folder that name counts.
 
-**Listed in the dialog and the terminal:** lines without a command, and commands that are switched off with `#`. If all of them are, the import says that no filter is switched on.
+**Listed in the dialog and the terminal:** lines without a command, commands that are switched off with `#`, and filters that are `OFF`. If all of them are, the import says that no filter is switched on.
 
-**From text to FIR.** An impulse goes through all filters of a side in 64 bits, then through the convolution files, the curves and the preamp. The order of the lines makes no difference, because nothing mixes the sides. The FIR is as long as needed: what is cut off sums to less than -110 dB, which bounds the error at every frequency. The limit is 5.5 s; a filter that needs more is refused as too narrow. Delays stay a separate filter.
+**From text to FIR.** An impulse goes through all filters of a side in 64 bits, then through the convolution files, the curves and the preamp. The order of the lines makes no difference, because nothing mixes the sides. The FIR is as long as needed: what is cut off sums to less than -110 dB, which bounds the error at every frequency. The limit is 5.5 s; a filter that needs more is refused as too narrow. Filters that raise and lower the sound by more than 180 dB on the way are refused, because too few digits are left. Delays stay a separate filter.
 
 **Curves.** All curves of a side become one minimum-phase FIR, so without extra delay. A curve has corners, which no FIR follows exactly. The app takes the shortest of four lengths, 0.7 to 5.5 s, that stays within 0.1 dB of the curve from 10 Hz to 20 kHz, as far as the curve is not more than 60 dB below its top. It accepts up to 1 dB with the longest one, and refuses a curve that is steeper. Equalizer APO uses 16,384 samples and fades them out, which smooths steep curves in the bass. Calculated with that length and fade, the curve of a real export is 1.4 dB off between 20 and 50 Hz. Ours is 0.08 dB off. So the bass can differ a little from that program.
 
-**Sample rate.** A text file works at every rate. Its `Convolution` files are converted as in 4.5, the rest is calculated at the new rate. The import makes the FIRs for the rate of the audio system. If that is another one later, the library makes them when the filters are turned on, and stores them next to the first ones, or changes nothing if that fails. The background process answers other requests meanwhile, also at an automatic start, and a later "off" wins.
+**Sample rate.** A text file works at every rate. Only a delay in samples then lasts another time, and the dialog says so. Its `Convolution` files are converted as in 4.5, the rest is calculated at the new rate. The import makes the FIRs for the rate of the audio system. If that is another one later, the library makes them when the filters are turned on, and stores them next to the first ones, or changes nothing if that fails. The background process answers other requests meanwhile, also at an automatic start, and a later "off" wins.
 
 **Accuracy**, against scipy at 44.1, 48, 96 and 192 kHz: -110 dB or better for each type of filter, relative to its highest gain. The filters of CamillaDSP itself differ by -110 dB or less. Curves: 0.1 dB, and the same phase as an independent calculation with 4 million points.
 
-**Limits:** 4 MB and 20,000 lines for all files together, 32 `Include` lines, 8 files deep, 100 filters per side, 16 curves with 20,000 points, 8 convolution lines, 100 dB for one value, and 5 s of delay.
+**Limits:** 4 MB and 20,000 lines for all files together, 32 `Include` lines, 8 files deep, 100 filters per side, 16 curves with 20,000 points, 8 convolution lines, 100 dB for one value, and 5 s or 1,000,000 samples of delay.
 
 ### 4.5 Filters at another sample rate
 
