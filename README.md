@@ -17,7 +17,7 @@ EasyCamilla is an independent project. It is not part of Cavern or CamillaDSP.
 ## What it can't do
 
 - It plays stereo only. Surround exports are refused.
-- It reads the CamillaDSP export from Cavern, which contains FIR filters. PEQ exports for Equalizer APO don't work yet.
+- It reads one thing: the export that Cavern QuickEQ makes for CamillaDSP.
 - The filters must have the sample rate of your audio system, usually 48 kHz. Set that in Cavern before you export.
 - It doesn't measure rooms or edit filters. Cavern does the first, and [CamillaGUI](https://github.com/HEnquist/camillagui-backend) is the tool for the second.
 - Sound arrives about a tenth of a second later. You won't notice with music, but you might with video or games.

@@ -17,7 +17,7 @@ The whole workflow:
 3. **Listen:** press Space to hear the sound with and without the filters.
 
 ### In scope
-- Import Cavern exports: FIR, and PEQ/IIR.
+- Import the export that Cavern QuickEQ makes for CamillaDSP.
 - Check them, apply them, and prove that they are active.
 - Bypass them at matched loudness, without clicks.
 - Keep a library of imports, such as "Laptop desk", and switch between them.
@@ -58,7 +58,7 @@ Other facts that shape the design:
 - **The filters lower the level.** Loudness-weighted gain is -11.1 dB (FL) and -9.4 dB (FR), -10.2 dB combined. An unmatched bypass would be about 10 dB louder.
 - **No frequency is boosted above 0 dB.** The highest gain is -4.5 dB (FL) and -1.6 dB (FR).
 - **CamillaDSP does not compare the WAV sample rate with the engine rate.** A mismatch would shift the correction to the wrong frequencies without an error.
-- **Cavern's CamillaDSP target exports FIR only.** For PEQ, Cavern offers an Equalizer APO text export.
+- Cavern's export for CamillaDSP contains FIR filters only.
 - Cavern may add a `Delay` filter, in samples, for a channel.
 
 ## 3. User interface
@@ -79,7 +79,7 @@ One window, no navigation. Secondary functions open as dialogs.
 |------------------------------------------------------------|
 |  Library                                       [Import...] |
 |   > Laptop desk       FIR  2 ch  48 kHz        Active      |
-|     Living room v2    PEQ  2 ch  any rate      [Apply]     |
+|     Living room v2    FIR  2 ch  48 kHz       [Apply]     |
 +------------------------------------------------------------+
 ```
 
@@ -123,9 +123,6 @@ One window, no navigation. Secondary functions open as dialogs.
 | Input | Handling | Release |
 | --- | --- | --- |
 | Cavern CamillaDSP export (`.yml` + WAV) | Main route | 1 |
-| CamillaDSP YAML with Conv, Biquad, BiquadCombo, Gain or Delay | Filter steps only | 1 |
-| Cavern Equalizer APO IIR export (`.txt`) | `Channel`, `Preamp`, `Delay`, `Filter: ON PK`, and polarity become Gain, Delay and Peaking filters | 2 |
-| WAV files without YAML | Mapped by channel label, confirmed by the user | 2 |
 
 If a file contains anything the app cannot carry over exactly, the import stops and names it. Nothing is dropped silently.
 
@@ -279,7 +276,7 @@ GoWaku is at version 0.4, and its roadmap lists real Linux GPUs, GNOME and KDE a
 2. **Core: built.** Importer, checks, generator, library with versions, apply with rollback, recovery, background process and command line. `scripts/live_test.py` tests it on PipeWire without sound.
 3. **Window: built.** Main control, import dialog, library with versions, setup with the CamillaDSP download, start at login. Output dialog with test tones.
    **Packages: built.** `scripts/package.sh` makes deb, rpm, Arch and tar.gz files for amd64 and arm64. `scripts/distro_test.sh` installs them in clean containers and runs the filters there: Ubuntu 24.04, Debian 13, Fedora and Arch pass, with PipeWire 1.0 to 1.6.
-4. **Release 2.** PEQ text import, loose WAV import, watched folder, and direct comparison of two profiles through a third path.
+4. **Ideas for later, not decided.** A watched folder, direct comparison of two profiles through a third path, and import of Equalizer APO configurations.
 
 ## 10. Acceptance criteria for release 1
 
@@ -300,6 +297,6 @@ Confirmed by Edwin on 2027-01-01:
 
 1. CamillaDSP runs on the same computer as the app.
 2. The Cavern filters are the only processing, so the app generates the complete configuration.
-3. Release 1 handles FIR exports. PEQ through Cavern's Equalizer APO export follows in release 2.
+3. The app imports the CamillaDSP export of Cavern QuickEQ. Importing other formats is not a goal. Equalizer APO is an idea for later.
 
 Still an assumption: filters keep working after the window closes.
