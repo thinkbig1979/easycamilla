@@ -128,6 +128,10 @@ func Doctor(engine, output string) []Finding {
 	if !add(Finding{What: "Output is a real device", OK: ok && s.hardware, Detail: output, Fix: "Choose your speakers in the sound settings, or use: easycamilla output <name>"}) {
 		return list
 	}
+	if s.channels > len(ports) {
+		add(Finding{What: "Output has two channels", Detail: fmt.Sprintf("%s has %d", output, s.channels), Fix: stereoFix})
+		return list
+	}
 	links, _ := run("pw-link", "-i")
 	add(Finding{What: "Output has a left and a right channel", OK: stereo(links, output), Detail: output,
 		Fix: "Choose a stereo profile for this device in the sound settings, not Pro Audio"})

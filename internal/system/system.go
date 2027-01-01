@@ -57,6 +57,7 @@ type sink struct {
 	mute      bool
 	// Names for people: of the device, and of its connector, such as Speaker.
 	description, port string
+	channels          int // 0: not known
 }
 
 // sinks lists the output devices by name.
@@ -71,6 +72,7 @@ func sinks() (map[string]sink, error) {
 		Description string   `json:"description"`
 		Mute        bool     `json:"mute"`
 		Flags       []string `json:"flags"`
+		ChannelMap  string   `json:"channel_map"`
 		ActivePort  string   `json:"active_port"`
 		Ports       []struct {
 			Name         string `json:"name"`
@@ -84,6 +86,9 @@ func sinks() (map[string]sink, error) {
 	m := map[string]sink{}
 	for _, s := range list {
 		info := sink{index: s.Index, hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true, mute: s.Mute, description: s.Description}
+		if s.ChannelMap != "" {
+			info.channels = len(strings.Split(s.ChannelMap, ","))
+		}
 		for _, p := range s.Ports {
 			if p.Name == s.ActivePort {
 				info.port, info.connected = p.Description, p.Availability != "not available"
@@ -608,6 +613,9 @@ func Prepare(output string, rate int, allowVirtual bool) (*Route, error) {
 	if !out.hardware && !allowVirtual {
 		return fail(fmt.Errorf("output %q is not a real device. It may send the sound back and cause feedback; choose another output", r.Output))
 	}
+	if out.channels > 0 && out.channels != len(ports) {
+		return fail(tooMany(label(all, r.Output, out), out.channels))
+	}
 	if err := r.save(); err != nil {
 		return fail(err)
 	}
@@ -717,9 +725,12 @@ func (r *Route) Lost() (bool, error) {
 }
 
 // OutputPresent reports whether the output device exists.
-func (r *Route) OutputPresent() (bool, error) {
+func (r *Route) OutputPresent() (bool, error) { return Present(r.Output) }
+
+// Present reports whether an output device exists.
+func Present(name string) (bool, error) {
 	all, err := sinks()
-	_, ok := all[r.Output]
+	_, ok := all[name]
 	return ok, err
 }
 
@@ -769,6 +780,7 @@ func (r *Route) Activate(auto bool) error {
 		if _, err := run("pactl", "set-default-sink", InputSink); err != nil {
 			return names, err
 		}
+		active.Store(true)
 		// From here on, nobody plays directly to the outputs that were muted.
 		return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
 			if name == r.Output && target.mute {
@@ -818,6 +830,7 @@ func decibels(volume int) float64 { return 60 * math.Log10(max(float64(volume), 
 // gone, it is muted. It returns the output that players now use, if muted.
 func (r *Route) Close(mute, live bool) (string, error) {
 	defer r.lock.Close()
+	active.Store(false)
 	if !mute && !live && r.Previous != r.Output {
 		// A mute of the user goes along to the other device.
 		if now, err := readLevel(InputSink); err != nil {

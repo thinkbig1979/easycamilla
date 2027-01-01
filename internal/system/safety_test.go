@@ -6,13 +6,42 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"easycamilla/internal/fakeaudio"
 )
+
+func TestMain(m *testing.M) { fakeaudio.Main(m) }
+
+type audio struct {
+	fakeaudio.Audio
+	t *testing.T
+}
+
+func newAudio(t *testing.T) audio { return audio{fakeaudio.New(t), t} }
+
+func (a audio) ok(err error) {
+	a.t.Helper()
+	if err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// route starts the filters, without an engine.
+func (a audio) route(output string, auto bool) *Route {
+	a.t.Helper()
+	r, err := Prepare(output, 48000, false)
+	a.ok(err)
+	a.ok(r.Activate(auto))
+	a.t.Cleanup(func() { active.Store(false); r.lock.Close() })
+	return r
+}
 
 // pactl 16 warns on stderr about a name such as "Anna’s AirPods".
 func TestWarningsOfPactlAreNotPartOfTheList(t *testing.T) {
 	a := newAudio(t)
-	a.sink("speaker", 50, false)
-	a.change(func(f *fakeAudio) { f.Noise = "Invalid non-ASCII character: 0xffffffe2\n" })
+	a.Sink("speaker", 50, false)
+	a.Change(func(f *fakeaudio.State) { f.Noise = "Invalid non-ASCII character: 0xffffffe2\n" })
 	if all, err := sinks(); err != nil || len(all) != 1 {
 		t.Errorf("got %v, %v", all, err)
 	}
@@ -36,16 +65,16 @@ func (a audio) move(r *Route, to string) {
 
 func TestChangeOfOutputKeepsAMute(t *testing.T) {
 	a := newAudio(t)
-	a.sink("speaker", 50, false)
-	a.sink("dac", 40, false)
+	a.Sink("speaker", 50, false)
+	a.Sink("dac", 40, false)
 	r := a.route("", false)
-	a.set(InputSink, 50, true) // the mute key
+	a.Set(InputSink, 50, true) // the mute key
 	a.ok(r.SyncVolume())
 	a.move(r, "dac")
-	a.expect("muted, then another output", "dac 40% muted", InputSink+" 40% muted")
-	a.set(InputSink, 40, false)
+	a.Expect("muted, then another output", "dac 40% muted", InputSink+" 40% muted")
+	a.Set(InputSink, 40, false)
 	a.ok(r.SyncVolume())
-	a.expect("the user unmutes", "dac 40%")
+	a.Expect("the user unmutes", "dac 40%")
 }
 
 func TestStartOnAnotherOutputIsNotLouder(t *testing.T) {
@@ -56,11 +85,11 @@ func TestStartOnAnotherOutputIsNotLouder(t *testing.T) {
 	}{"louder": {20, 100, false, "dac 20%"}, "softer": {60, 30, false, "dac 30%"}, "muted": {20, 100, true, "dac 20% muted"}} {
 		t.Run(name, func(t *testing.T) {
 			a := newAudio(t)
-			a.sink("speaker", c.speaker, c.muted)
-			a.sink("dac", c.dac, false)
+			a.Sink("speaker", c.speaker, c.muted)
+			a.Sink("dac", c.dac, false)
 			a.route("dac", false)
-			a.expect("on dac", c.want, InputSink+c.want[3:])
-			a.expectDefault("on dac", InputSink)
+			a.Expect("on dac", c.want, InputSink+c.want[3:])
+			a.ExpectDefault("on dac", InputSink)
 		})
 	}
 }
@@ -68,45 +97,45 @@ func TestStartOnAnotherOutputIsNotLouder(t *testing.T) {
 // At login, or after a restart of PipeWire, another output can be the default.
 func TestAutomaticStartKeepsTheVolume(t *testing.T) {
 	a := newAudio(t)
-	a.sink("speaker", 10, false)
-	a.sink("dac", 50, false)
+	a.Sink("speaker", 10, false)
+	a.Sink("dac", 50, false)
 	r := a.route("dac", true)
-	a.expect("first start, no volume is known", "dac 50%")
+	a.Expect("first start, no volume is known", "dac 50%")
 	for range 2 {
 		_, err := r.Close(true, false)
 		a.ok(err)
-		a.expect("logout", "speaker 10% muted")
+		a.Expect("logout", "speaker 10% muted")
 		r = a.route("dac", true)
-		a.expect("login", "dac 50%", InputSink+" 50%", "speaker 10%")
+		a.Expect("login", "dac 50%", InputSink+" 50%", "speaker 10%")
 	}
 	// The device comes back louder than it was with the filters.
 	_, err := r.Close(true, false)
 	a.ok(err)
-	a.set("dac", 90, false)
+	a.Set("dac", 90, false)
 	r = a.route("dac", true)
-	a.expect("login, dac was reset to 90%", "dac 50%", InputSink+" 50%")
+	a.Expect("login, dac was reset to 90%", "dac 50%", InputSink+" 50%")
 	// A mute of the user stays.
-	a.set(InputSink, 50, true)
+	a.Set(InputSink, 50, true)
 	a.ok(r.SyncVolume())
 	_, err = r.Close(true, false)
 	a.ok(err)
 	r = a.route("dac", true)
-	a.expect("login, muted by the user", "dac 50% muted", InputSink+" 50% muted")
+	a.Expect("login, muted by the user", "dac 50% muted", InputSink+" 50% muted")
 	// The user turns it on: now the speaker counts.
-	a.set(InputSink, 50, false)
+	a.Set(InputSink, 50, false)
 	a.ok(r.SyncVolume())
 	_, err = r.Close(false, false)
 	a.ok(err)
 	a.route("dac", false)
-	a.expect("turned on by the user", "dac 10%")
+	a.Expect("turned on by the user", "dac 10%")
 }
 
 func TestOffGoesToTheChosenOutput(t *testing.T) {
 	a := newAudio(t)
-	a.sink("speaker", 100, false)
-	a.sink("dac", 30, false)
+	a.Sink("speaker", 100, false)
+	a.Sink("dac", 30, false)
 	r := a.route("", false)
-	a.set(InputSink, 30, false)
+	a.Set(InputSink, 30, false)
 	a.ok(r.SyncVolume())
 	a.move(r, "dac")
 	if up, err := r.Louder(); err != nil || up != 0 {
@@ -122,8 +151,8 @@ func TestOffGoesToTheChosenOutput(t *testing.T) {
 	}
 	muted, err := r.Close(false, false)
 	a.ok(err)
-	a.expectDefault("off", "dac")
-	a.expect("off", "dac 30%", InputSink+" gone")
+	a.ExpectDefault("off", "dac")
+	a.Expect("off", "dac 30%", InputSink+" gone")
 	if muted != "" {
 		t.Errorf("%s is muted", muted)
 	}
@@ -132,19 +161,19 @@ func TestOffGoesToTheChosenOutput(t *testing.T) {
 // The filters play on the chosen output, and another one is the default.
 func TestOffOnAnotherDevice(t *testing.T) {
 	a := newAudio(t)
-	a.sink("speaker", 100, false)
-	a.sink("dac", 50, false)
+	a.Sink("speaker", 100, false)
+	a.Sink("dac", 50, false)
 	r := a.route("dac", true)
 	// 50% is 60*log10(0.5) = -18 dB.
 	if up, err := r.Louder(); err != nil || up < 17.9 || up > 18.2 {
 		t.Errorf("%v dB louder, %v; want 18", up, err)
 	}
-	a.set(InputSink, 50, true)
+	a.Set(InputSink, 50, true)
 	a.ok(r.SyncVolume())
 	muted, err := r.Close(false, false)
 	a.ok(err)
-	a.expectDefault("off", "speaker")
-	a.expect("off while muted by the user", "speaker 100% muted", "dac 50% muted")
+	a.ExpectDefault("off", "speaker")
+	a.Expect("off while muted by the user", "speaker 100% muted", "dac 50% muted")
 	if muted != "speaker" {
 		t.Errorf("reported as muted: %q", muted)
 	}
@@ -152,42 +181,124 @@ func TestOffOnAnotherDevice(t *testing.T) {
 
 func TestDeviceThatReturnsIsNotLouder(t *testing.T) {
 	a := newAudio(t)
-	a.sink("speaker", 30, false)
+	a.Sink("speaker", 30, false)
 	r := a.route("", false)
-	a.change(func(f *fakeAudio) { f.add("speaker", 100, false) }) // another index
+	a.Change(func(f *fakeaudio.State) { f.Add("speaker", 100, false) }) // another index
 	a.ok(r.SyncVolume())
-	a.expect("replugged within a second", "speaker 30%", InputSink+" 30%")
-	a.change(func(f *fakeAudio) { f.add("speaker", 100, false) })
+	a.Expect("replugged within a second", "speaker 30%", InputSink+" 30%")
+	a.Change(func(f *fakeaudio.State) { f.Add("speaker", 100, false) })
 	a.ok(r.Returned())
-	a.expect("replugged", "speaker 30%", InputSink+" 30%")
-	a.change(func(f *fakeAudio) { f.add("speaker", 20, true) })
+	a.Expect("replugged", "speaker 30%", InputSink+" 30%")
+	a.Change(func(f *fakeaudio.State) { f.Add("speaker", 20, true) })
 	a.ok(r.Returned())
-	a.expect("replugged, softer and muted", "speaker 20% muted", InputSink+" 20% muted")
-	a.set("speaker", 60, false) // in the sound settings
+	a.Expect("replugged, softer and muted", "speaker 20% muted", InputSink+" 20% muted")
+	a.Set("speaker", 60, false) // in the sound settings
 	a.ok(r.SyncVolume())
-	a.expect("changed on the device by the user", "speaker 60%", InputSink+" 60%")
+	a.Expect("changed on the device by the user", "speaker 60%", InputSink+" 60%")
 }
 
 func TestVolumeThatFailsIsTriedAgain(t *testing.T) {
 	a := newAudio(t)
-	a.sink("speaker", 50, false)
+	a.Sink("speaker", 50, false)
 	r := a.route("", false)
-	stuck := func(on bool) { a.change(func(f *fakeAudio) { f.Sinks["speaker"].Stuck = on }) }
+	stuck := func(on bool) { a.Change(func(f *fakeaudio.State) { f.Sinks["speaker"].Stuck = on }) }
 	stuck(true)
-	a.set(InputSink, 10, true)
+	a.Set(InputSink, 10, true)
 	for range 2 {
 		if r.SyncVolume() == nil {
 			t.Error("no error")
 		}
-		a.expect("the device refuses", "speaker 50%", InputSink+" 10% muted")
+		a.Expect("the device refuses", "speaker 50%", InputSink+" 10% muted")
 	}
 	stuck(false)
 	a.ok(r.SyncVolume())
-	a.expect("the device accepts", "speaker 10% muted", InputSink+" 10% muted")
+	a.Expect("the device accepts", "speaker 10% muted", InputSink+" 10% muted")
 	// A device that only knows steps is no failure. Both show what it took.
-	a.change(func(f *fakeAudio) { f.Sinks["speaker"].Step = 65536 / 10 })
-	a.set(InputSink, 37, false)
+	a.Change(func(f *fakeaudio.State) { f.Sinks["speaker"].Step = 65536 / 10 })
+	a.Set(InputSink, 37, false)
 	a.ok(r.SyncVolume())
 	a.ok(r.SyncVolume())
-	a.expect("steps of 10%", "speaker 30%", InputSink+" 30%")
+	a.Expect("steps of 10%", "speaker 30%", InputSink+" 30%")
+}
+
+// The window or a command looks at the mute while the filters are off.
+func TestLaterMuteOfTheUserStays(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, false)
+	a.Sink("dac", 50, false)
+	r := a.route("", false)
+	_, err := r.Close(true, false)
+	a.ok(err)
+	a.ok(safeMute(r.Dir, "dac")) // a second one must not replace the first
+	a.Expect("logout", "speaker 50% muted", "dac 50% muted")
+	a.Set("speaker", 50, false)
+	CheckMuted()
+	a.Set("speaker", 50, true)
+	a.route("speaker", false)
+	a.Expect("muted again by the user, then turned on", "speaker 50% muted", "dac 50%")
+}
+
+func TestOutputWithMoreChannelsIsRefused(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("surround", 50, false)
+	a.Change(func(f *fakeaudio.State) {
+		f.Sinks["surround"].Map = "front-left,front-right,rear-left,rear-right,front-center,lfe"
+	})
+	const want = "has 6 channels"
+	if err := CheckOutput("surround", false); !contains(err, want) || !contains(err, "stereo profile") {
+		t.Errorf("CheckOutput: %v", err)
+	}
+	if r, err := Prepare("", 48000, false); !contains(err, want) {
+		t.Errorf("Prepare: %v", err)
+		if r != nil {
+			r.lock.Close()
+		}
+	}
+	a.Expect("refused", "surround 50%", InputSink+" gone")
+}
+
+// PipeWire was restarted, and the devices come back one by one.
+func TestGuardMutesEachDefaultOnce(t *testing.T) {
+	a := newAudio(t)
+	g := StartGuard()
+	defer g.Stop()
+	muted := func(name string) bool { m, err := Muted(name); return err == nil && m }
+	a.Sink("speaker", 50, false)
+	if !eventually(func() bool { return muted("speaker") }) {
+		t.Fatal("the output that appeared is not muted")
+	}
+	a.Sink("dac", 50, false)
+	a.Set("speaker", 50, false) // by the user
+	time.Sleep(200 * time.Millisecond)
+	a.Expect("unmuted by the user, and another device that is not the default", "speaker 50%", "dac 50%")
+	a.Change(func(f *fakeaudio.State) { f.Default = "dac" })
+	if !eventually(func() bool { return muted("dac") }) {
+		t.Error("the next default output is not muted")
+	}
+	// The filters come back.
+	a.route("dac", true)
+	time.Sleep(200 * time.Millisecond)
+	a.Expect("filters on", "speaker 50%", "dac 50%", InputSink+" 50%")
+}
+
+func TestSilenceIsExplained(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, true)
+	if s := FindSilence(); s != (Silence{}) {
+		t.Errorf("muted by the user: %+v", s)
+	}
+	a.Set("speaker", 50, false)
+	r := a.route("", false)
+	if s := FindSilence(); !s.Stuck {
+		t.Errorf("players on the virtual sink: %+v", s)
+	}
+	_, err := r.Close(true, false)
+	a.ok(err)
+	if s := FindSilence(); s.Stuck || s.Muted != "speaker" {
+		t.Errorf("after logout: %+v", s)
+	}
+	a.Set("speaker", 50, false)
+	if s := FindSilence(); s != (Silence{}) {
+		t.Errorf("unmuted: %+v", s)
+	}
 }

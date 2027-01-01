@@ -1,4 +1,7 @@
-package system
+// Package fakeaudio is a sound system for tests that is a JSON file. The tests
+// never reach the audio system of this computer: PATH holds only links to the
+// test program, which then plays pactl, pw-link and pacat.
+package fakeaudio
 
 import (
 	"encoding/json"
@@ -12,11 +15,10 @@ import (
 	"testing"
 )
 
-// The tests never reach the audio system of this computer: PATH holds only
-// links to this test program, which then plays pactl, pw-link and pacat on a
-// sound system that is a JSON file.
+const virtual = "easycamilla_input"
 
-type fakeSink struct {
+// Sink is an output device.
+type Sink struct {
 	Index   int
 	Volume  []int
 	Mute    bool
@@ -26,15 +28,17 @@ type fakeSink struct {
 	Step    int    // rounds the volume down to a multiple of this
 }
 
-type fakeAudio struct {
+// State is everything the fake knows.
+type State struct {
 	Default string
 	Next    int
-	Sinks   map[string]*fakeSink
+	Sinks   map[string]*Sink
 	Noise   string // on stderr of every listing
 	Log     []string
 }
 
-func TestMain(m *testing.M) {
+// Main is the TestMain of a package that uses this.
+func Main(m *testing.M) {
 	if name := filepath.Base(os.Args[0]); slices.Contains([]string{"pactl", "pw-link", "pacat"}, name) {
 		os.Exit(fakeCommand(name, os.Args[1:]))
 	}
@@ -42,7 +46,7 @@ func TestMain(m *testing.M) {
 }
 
 // change reads and writes the state while no other command does.
-func change(file string, f func(*fakeAudio)) {
+func change(file string, f func(*State)) {
 	l, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		panic(err)
@@ -51,7 +55,7 @@ func change(file string, f func(*fakeAudio)) {
 	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX); err != nil {
 		panic(err)
 	}
-	var a fakeAudio
+	var a State
 	if b, _ := os.ReadFile(file); len(b) > 0 {
 		if err := json.Unmarshal(b, &a); err != nil {
 			panic(err)
@@ -68,14 +72,14 @@ func fakeCommand(name string, args []string) (code int) {
 		return 0
 	}
 	fail := func(s string) { fmt.Fprintln(os.Stderr, s); code = 1 }
-	change(os.Getenv("FAKE_AUDIO"), func(a *fakeAudio) {
+	change(os.Getenv("FAKE_AUDIO"), func(a *State) {
 		line := strings.Join(append([]string{name}, args...), " ")
 		names := []string{}
 		for n := range a.Sinks {
 			names = append(names, n)
 		}
 		slices.Sort(names)
-		one := func(n string) *fakeSink {
+		one := func(n string) *Sink {
 			if a.Sinks[n] == nil {
 				fail("Failure: No such entity")
 			}
@@ -111,13 +115,13 @@ func fakeCommand(name string, args []string) (code int) {
 				fmt.Printf("%d\t%s\tPipeWire\tfloat32le 2ch 48000Hz\tIDLE\n", a.Sinks[n].Index, n)
 			}
 		case line == "pactl list short modules":
-			if a.Sinks[InputSink] != nil {
-				fmt.Printf("7\tmodule-null-sink\tsink_name=%s rate=48000\n", InputSink)
+			if a.Sinks[virtual] != nil {
+				fmt.Printf("7\tmodule-null-sink\tsink_name=%s rate=48000\n", virtual)
 			}
 		case args[0] == "load-module":
-			a.add(InputSink, 100, false)
+			a.Add(virtual, 100, false)
 		case args[0] == "unload-module":
-			delete(a.Sinks, InputSink)
+			delete(a.Sinks, virtual)
 		case args[0] == "get-sink-mute":
 			if s := one(args[1]); s != nil {
 				fmt.Println("Mute:", map[bool]string{true: "yes", false: "no"}[s.Mute])
@@ -149,23 +153,23 @@ func fakeCommand(name string, args []string) (code int) {
 	return code
 }
 
-func (a *fakeAudio) add(name string, percent int, mute bool) *fakeSink {
+func (a *State) Add(name string, percent int, mute bool) *Sink {
 	a.Next++
-	s := &fakeSink{Index: a.Next, Volume: []int{percent * 65536 / 100, percent * 65536 / 100}, Mute: mute, Map: "front-left,front-right"}
+	s := &Sink{Index: a.Next, Volume: []int{percent * 65536 / 100, percent * 65536 / 100}, Mute: mute, Map: "front-left,front-right"}
 	if a.Sinks == nil {
-		a.Sinks = map[string]*fakeSink{}
+		a.Sinks = map[string]*Sink{}
 	}
 	a.Sinks[name] = s
 	return s
 }
 
-// audio is the fake sound system of one test.
-type audio struct {
+// Audio is the fake sound system of one test.
+type Audio struct {
 	t    *testing.T
 	file string
 }
 
-func newAudio(t *testing.T) audio {
+func New(t *testing.T) Audio {
 	t.Helper()
 	dir, self := t.TempDir(), must(os.Executable())
 	for _, n := range []string{"pactl", "pw-link", "pacat"} {
@@ -173,7 +177,7 @@ func newAudio(t *testing.T) audio {
 			t.Fatal(err)
 		}
 	}
-	a := audio{t, filepath.Join(dir, "audio.json")}
+	a := Audio{t, filepath.Join(dir, "audio.json")}
 	t.Setenv("PATH", dir)
 	t.Setenv("FAKE_AUDIO", a.file)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -187,28 +191,28 @@ func must[T any](v T, err error) T {
 	return v
 }
 
-func (a audio) change(f func(*fakeAudio)) { change(a.file, f) }
+func (a Audio) Change(f func(*State)) { change(a.file, f) }
 
 // sink adds a device. The first one is the default.
-func (a audio) sink(name string, percent int, mute bool) {
-	a.change(func(f *fakeAudio) {
-		if f.add(name, percent, mute); f.Default == "" {
+func (a Audio) Sink(name string, percent int, mute bool) {
+	a.Change(func(f *State) {
+		if f.Add(name, percent, mute); f.Default == "" {
 			f.Default = name
 		}
 	})
 }
 
-func (a audio) set(name string, percent int, mute bool) {
-	a.change(func(f *fakeAudio) {
+func (a Audio) Set(name string, percent int, mute bool) {
+	a.Change(func(f *State) {
 		s := f.Sinks[name]
 		s.Volume, s.Mute = []int{percent * 65536 / 100, percent * 65536 / 100}, mute
 	})
 }
 
 // expect compares the sinks with texts such as "speaker 50%" or "dac 30% muted".
-func (a audio) expect(when string, want ...string) {
+func (a Audio) Expect(when string, want ...string) {
 	a.t.Helper()
-	a.change(func(f *fakeAudio) {
+	a.Change(func(f *State) {
 		for _, w := range want {
 			name, _, _ := strings.Cut(w, " ")
 			got := name + " gone"
@@ -225,32 +229,11 @@ func (a audio) expect(when string, want ...string) {
 	})
 }
 
-func (a audio) expectDefault(when, want string) {
+func (a Audio) ExpectDefault(when, want string) {
 	a.t.Helper()
-	a.change(func(f *fakeAudio) {
+	a.Change(func(f *State) {
 		if f.Default != want {
 			a.t.Errorf("%s: players are on %s, want %s", when, f.Default, want)
 		}
 	})
-}
-
-// route starts the filters, without an engine.
-func (a audio) route(output string, auto bool) *Route {
-	a.t.Helper()
-	r, err := Prepare(output, 48000, false)
-	if err == nil {
-		err = r.Activate(auto)
-	}
-	if err != nil {
-		a.t.Fatal(err)
-	}
-	a.t.Cleanup(func() { r.lock.Close() })
-	return r
-}
-
-func (a audio) ok(err error) {
-	a.t.Helper()
-	if err != nil {
-		a.t.Fatal(err)
-	}
 }

@@ -18,7 +18,8 @@ type Output struct {
 	Name     string // for PipeWire
 	Label    string // for people
 	Hardware bool
-	Stereo   bool // has a left and a right channel that we can connect
+	Stereo   bool // has a left and a right channel that we can connect, and no others
+	Channels int  // 0: not known
 	Muted    bool
 }
 
@@ -36,24 +37,47 @@ func Outputs() ([]Output, error) {
 }
 
 func outputs(all map[string]sink, links string) []Output {
-	ports := map[string]int{}
-	for _, s := range all {
-		ports[s.port]++
-	}
 	var list []Output
 	for name, s := range all {
 		if name == InputSink || !s.connected {
 			continue
 		}
-		// "Speaker" is clearer than the name of the chip, if there is one.
-		label := cmp.Or(s.port, s.description, name)
-		if ports[s.port] > 1 {
-			label = cmp.Or(s.description, name)
-		}
-		list = append(list, Output{name, label, s.hardware, stereo(links, name), s.mute})
+		list = append(list, Output{name, label(all, name, s), s.hardware, stereo(links, name) && s.channels <= 2, s.channels, s.mute})
 	}
 	slices.SortFunc(list, func(a, b Output) int { return cmp.Or(cmp.Compare(a.Label, b.Label), cmp.Compare(a.Name, b.Name)) })
 	return list
+}
+
+// label is the name of a device for people. "Speaker" is clearer than the name
+// of the chip, if there is only one.
+func label(all map[string]sink, name string, s sink) string {
+	same := 0
+	for _, x := range all {
+		if x.port == s.port {
+			same++
+		}
+	}
+	if same > 1 {
+		return cmp.Or(s.description, name)
+	}
+	return cmp.Or(s.port, s.description, name)
+}
+
+// Unfit says in a few words why the filters cannot play on it, or nothing.
+func (o Output) Unfit() string {
+	switch {
+	case o.Stereo:
+		return ""
+	case o.Channels > 2:
+		return fmt.Sprintf("%d channels, needs a stereo profile", o.Channels)
+	}
+	return "no left and right channel"
+}
+
+const stereoFix = "Choose a stereo profile for this device in the sound settings, such as Analog Stereo Output"
+
+func tooMany(label string, channels int) error {
+	return fmt.Errorf("%s has %d channels, the filters need an output with two. %s", label, channels, stereoFix)
 }
 
 // CheckOutput explains why the filters cannot play on an output.
@@ -68,6 +92,8 @@ func CheckOutput(name string, allowVirtual bool) error {
 		return fmt.Errorf("output %q: %w", name, ErrNoOutput)
 	case !all[i].Hardware && !allowVirtual:
 		return fmt.Errorf("%s is not a real device. It may send the sound back and cause feedback", all[i].Label)
+	case all[i].Channels > 2:
+		return tooMany(all[i].Label, all[i].Channels)
 	case !all[i].Stereo:
 		return fmt.Errorf("%s has no left and right channel. Choose a stereo profile for it in the sound settings, not Pro Audio", all[i].Label)
 	}
