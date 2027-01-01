@@ -50,8 +50,9 @@ type Bundle struct {
 	*Profile
 	Kind      Kind
 	Originals []Original // not for a Cavern export: its files are in the Profile
-	// Sides are the two filters of a WAV import, the left one first. Ask is set
-	// if that order is not certain, and nobody was asked yet.
+	// Sides are the two filters of a WAV import, or the names of two text files,
+	// the left one first. Ask is set if that order is not certain, and nobody was
+	// asked yet.
 	Sides []string
 	Ask   bool
 	// AskBoth is set if there is one filter, and nobody said yet that it is for
@@ -121,7 +122,7 @@ func open(src Source) (b *Bundle, files []string, err error) {
 		return &Bundle{Profile: p}, files, nil
 	}
 	if kind == Text {
-		b, err = openTextFile(files[0], files[1:], src.Rate)
+		b, err = openTexts(only(files, isText), only(files, isWav), src)
 	} else {
 		b, err = openWavs(files, src)
 	}
@@ -191,16 +192,25 @@ func choose(paths []string, rate int) (kind Kind, files []string, name string, e
 	}
 	// So does a text file with filters. Another text file can be a readme.
 	wavs, texts := only(files, isWav), only(files, isText)
-	if len(files) > 1 || whole != "" {
-		texts = withFilters(texts, len(wavs) > 0)
+	if given := texts; len(files) > 1 || whole != "" {
+		if texts = withFilters(texts, len(wavs) > 0); len(texts) == 1 && leftAndRight(given) {
+			texts = given // the error must be about the side without filters
+		}
 	}
 	if len(texts) > 1 {
-		return "", nil, "", several(append(texts, wavs...), rate)
-	} else if len(texts) == 1 {
-		if name = folder; whole == "" {
+		if main := joins(texts); main != "" {
+			texts = []string{main}
+		} else if len(texts) > 2 || whole != "" && !leftAndRight(texts) {
+			return "", nil, "", several(append(texts, wavs...), rate)
+		}
+	}
+	if len(texts) > 0 {
+		if name = folder; whole == "" && len(texts) == 2 {
+			name = pairName(texts, folder)
+		} else if whole == "" {
 			name = stem(texts[0])
 		}
-		return Text, append(texts, wavs...), name, nil // openTextFile wants to use them all
+		return Text, append(texts, wavs...), name, nil // openTexts wants to use them all
 	}
 	if len(wavs) == 0 {
 		return "", nil, "", fmt.Errorf("there is no correction in %s: no .yml file from Cavern, no text file with EQ filters, and no WAV files", folder)
@@ -214,11 +224,67 @@ func choose(paths []string, rate int) (kind Kind, files []string, name string, e
 	} else if len(wavs) == 1 {
 		return WAV, wavs, stem(wavs[0]), nil
 	}
-	name, _ = cutSide(stem(wavs[0]))
-	if other, _ := cutSide(stem(wavs[1])); name == "" || name != other {
-		name = folder
+	return WAV, wavs, pairName(wavs, folder), nil
+}
+
+// pairName is what the names of two files have in common, without the side.
+func pairName(files []string, folder string) string {
+	name, _ := cutSide(stem(files[0]))
+	if other, _ := cutSide(stem(files[1])); name == "" || name != other {
+		return folder
 	}
-	return WAV, wavs, name, nil
+	return name
+}
+
+// leftAndRight reports whether these are two files, clearly one for each side.
+func leftAndRight(files []string) bool {
+	if len(files) != 2 {
+		return false
+	}
+	_, first := cutSide(stem(files[0]))
+	_, second := cutSide(stem(files[1]))
+	return first >= 0 && second >= 0 && first != second
+}
+
+// joins finds the text file that includes all others, directly or not.
+func joins(texts []string) string {
+	if len(texts) > maxIncludes+1 {
+		return ""
+	}
+	known := map[string][]string{} // each file is read once
+	includes := func(dir, name string) []string {
+		path := filepath.Join(dir, name)
+		if names, ok := known[path]; ok {
+			return names
+		}
+		var names []string
+		if o, err := beside(dir, name, true); err == nil {
+			lines, _ := decode(o.Data)
+			for _, l := range lines {
+				if command, value, _ := command(strings.TrimSpace(l)); command == "Include" && len(names) < maxIncludes {
+					names = append(names, filepath.Clean(strings.ReplaceAll(value, `\`, "/")))
+				}
+			}
+		}
+		known[path] = names
+		return names
+	}
+	for i, main := range texts {
+		dir, seen := filepath.Dir(main), map[string]bool{}
+		for todo := []string{filepath.Base(main)}; len(todo) > 0; todo = todo[1:] {
+			for _, name := range includes(dir, todo[0]) {
+				if path := filepath.Join(dir, name); !seen[path] && len(seen) < maxIncludes {
+					seen[path] = true
+					todo = append(todo, name)
+				}
+			}
+		}
+		others := slices.Concat(texts[:i], texts[i+1:])
+		if !slices.ContainsFunc(others, func(p string) bool { return !seen[p] }) {
+			return main
+		}
+	}
+	return ""
 }
 
 func only(files []string, is func(string) bool) (list []string) {
@@ -279,7 +345,7 @@ func several(files []string, rate int) error {
 		}
 		note := ""
 		if isText(p) {
-			if raw, err := readFile(p, maxTextBytes); err == nil && !bytes.Contains(raw, []byte("Convolution:")) {
+			if raw, err := readFile(p, maxTextBytes); err == nil && !bytes.Contains(raw, []byte("Convolution:")) && !bytes.Contains(raw, []byte("Include:")) {
 				note = " (every rate)"
 			}
 		} else if h := header(p); h.rate > 0 {
@@ -292,8 +358,11 @@ func several(files []string, rate int) error {
 		}
 		list.WriteString("\n- " + clean(filepath.Base(p)) + note)
 	}
-	pair := ""
-	if mono > 1 {
+	pair, texts := "", only(files, isText)
+	side := func(want int) bool {
+		return slices.ContainsFunc(texts, func(p string) bool { _, s := cutSide(stem(p)); return s == want })
+	}
+	if mono > 1 || len(texts) == 2 && len(files) == 2 || side(0) && side(1) {
 		pair = ", or the files for left and right together"
 	}
 	return fmt.Errorf("there are %d corrections here. Choose one file%s:%s", len(files), pair, &list)
@@ -405,22 +474,120 @@ func checkLevel(name string, taps []float64) error {
 	return nil
 }
 
-// openTextFile reads a text file, which must use all of these WAV files.
-func openTextFile(path string, wavs []string, rate int) (*Bundle, error) {
-	raw, err := readFile(path, maxTextBytes)
+// openTexts reads a text file, or two: one for each side. They must use all of
+// these WAV files.
+func openTexts(files, wavs []string, src Source) (*Bundle, error) {
+	var names []string
+	for _, path := range files {
+		names = append(names, filepath.Base(path))
+	}
+	ask := false
+	if len(files) == 2 {
+		if names[0] == names[1] {
+			return nil, sameName(names[0])
+		} else if src.Both {
+			return nil, errTwoFilters
+		}
+		swap, unclear, err := whichIsLeft(files, names, [][]string{{names[0], clean(names[0])}, {names[1], clean(names[1])}}, src.Left)
+		if err != nil {
+			return nil, err
+		}
+		if ask = unclear; swap {
+			files = []string{files[1], files[0]}
+			slices.Reverse(names)
+		}
+	}
+	t, err := readTexts(files)
 	if err != nil {
 		return nil, err
 	}
-	b, err := openText(filepath.Dir(path), filepath.Base(path), raw, rate)
+	if len(files) == 1 && !t.channel {
+		if err := forOneSide(names[0]); err != nil {
+			return nil, err
+		}
+	}
+	b, err := t.bundle(src.Rate)
 	if err != nil {
 		return nil, err
 	}
 	for _, w := range wavs {
 		if !slices.ContainsFunc(b.Originals, func(o Original) bool { return filepath.Base(o.Name) == filepath.Base(w) }) {
-			return nil, several(append([]string{path}, wavs...), rate)
+			return nil, several(append(files, wavs...), src.Rate)
 		}
 	}
+	if len(files) == 2 {
+		b.Sides, b.Ask = names, ask
+	}
 	return b, nil
+}
+
+// readTexts reads a text file, or the one for left and the one for right.
+func readTexts(files []string) (*texts, error) {
+	t := &texts{pair: len(files) == 2}
+	for i, path := range files {
+		raw, err := readFile(path, maxTextBytes)
+		if err != nil {
+			return nil, err
+		}
+		on := []int{0, 1}
+		if t.pair {
+			on = []int{i}
+		}
+		if err := t.main(filepath.Dir(path), filepath.Base(path), raw, on); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+// Remake makes the filters of text files again, for another sample rate. These
+// are the copies in the library: one file, or those for left and right, in that
+// order. That was decided at the import, so the names mean nothing here.
+func Remake(files []string, rate int) (*Bundle, error) {
+	t, err := readTexts(files)
+	if err != nil {
+		return nil, showable(err, files)
+	}
+	b, err := t.bundle(rate)
+	if err != nil {
+		return nil, showable(err, files)
+	}
+	return b, nil
+}
+
+// forOneSide refuses a single file with a name that says it is for one speaker.
+func forOneSide(name string) error {
+	if _, side := cutSide(stem(name)); side >= 0 {
+		return fmt.Errorf("%s is for the %s speaker only. Choose the files for both speakers together", name, []string{"left", "right"}[side])
+	}
+	return nil
+}
+
+func sameName(name string) error {
+	return fmt.Errorf("both files have the same name, %s. Rename one of them", name)
+}
+
+var errTwoFilters = errors.New("there are two filters here, one for each side. Only a single filter can be used for both")
+
+// whichIsLeft finds out if the second filter is the left one: from the answer
+// of the user, otherwise from the names of two files. ask is set if neither
+// says it. answers are what the user can call each filter.
+func whichIsLeft(files, sides []string, answers [][]string, left string) (swap, ask bool, err error) {
+	if left != "" {
+		i := slices.IndexFunc(answers, func(a []string) bool { return slices.Contains(a, left) })
+		if i < 0 {
+			return false, false, fmt.Errorf("%q is not one of the filters: %s", left, strings.Join(sides, ", "))
+		}
+		return i == 1, false, nil
+	}
+	if len(files) != 2 {
+		return false, false, nil
+	}
+	if !leftAndRight(files) {
+		return false, true, nil
+	}
+	_, first := cutSide(stem(files[0]))
+	return first == 1, false, nil
 }
 
 // openWavs makes a stereo correction of one stereo file, or two mono files.
@@ -433,7 +600,7 @@ func openWavs(files []string, src Source) (*Bundle, error) {
 		name := filepath.Base(path)
 		for _, o := range b.Originals {
 			if o.Name == name {
-				return nil, fmt.Errorf("both files have the same name, %s. Rename one of them", name)
+				return nil, sameName(name)
 			}
 		}
 		data, err := readFile(path, maxWavBytes)
@@ -454,8 +621,8 @@ func openWavs(files []string, src Source) (*Bundle, error) {
 		case len(channels) > 2:
 			return nil, fmt.Errorf("%s has %d channels, only stereo can be used", name, len(channels))
 		case len(files) == 1 && len(channels) == 1:
-			if _, side := cutSide(stem(name)); side >= 0 {
-				return nil, fmt.Errorf("%s is for the %s speaker only. Choose the files for both speakers together", name, []string{"left", "right"}[side])
+			if err := forOneSide(name); err != nil {
+				return nil, err
 			}
 		}
 		b.Originals = append(b.Originals, Original{name, data})
@@ -475,21 +642,13 @@ func openWavs(files []string, src Source) (*Bundle, error) {
 		b.AskBoth = !src.Both
 		taps = append(taps, taps[0])
 	} else if src.Both {
-		return nil, errors.New("there are two filters here, one for each side. Only a single filter can be used for both")
+		return nil, errTwoFilters
 	}
-	swap, left := false, src.Left
-	if left != "" {
-		i := slices.IndexFunc(answers, func(a []string) bool { return slices.Contains(a, left) })
-		if i < 0 {
-			return nil, fmt.Errorf("%q is not one of the filters: %s", left, strings.Join(b.Sides, ", "))
-		}
-		swap = i == 1
-	} else if len(files) == 2 {
-		_, first := cutSide(stem(files[0]))
-		_, second := cutSide(stem(files[1]))
-		b.Ask = first < 0 || second < 0 || first == second
-		swap = !b.Ask && first == 1
+	swap, ask, err := whichIsLeft(files, b.Sides, answers, src.Left)
+	if err != nil {
+		return nil, err
 	}
+	b.Ask = ask
 	if swap {
 		slices.Reverse(b.Sides)
 		slices.Reverse(taps)

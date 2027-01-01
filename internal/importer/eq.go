@@ -11,7 +11,7 @@ import (
 // eqFilter is one filter of a text file, as the file gives it. The formulas are
 // those of the Audio EQ Cookbook by Robert Bristow-Johnson.
 type eqFilter struct {
-	line   int
+	place
 	kind   eqKind
 	fc     float64 // Hz
 	gain   float64 // dB
@@ -153,17 +153,17 @@ func fir(filters []eqFilter, rate int) ([]float64, error) {
 	var chain []biquad
 	limit := longest(rate)
 	n := 1 << 10
-	slowest, line := 0.0, 0
+	slowest, at := 0.0, place{}
 	for _, f := range filters {
 		if f.flat() {
 			continue
 		}
 		b, err := f.biquad(float64(rate))
 		if err != nil {
-			return nil, lineError(f.line, "%w", err)
+			return nil, lineError(f.place, "%w", err)
 		}
 		if d := b.decay(leftOut); d > slowest {
-			slowest, line = d, f.line
+			slowest, at = d, f.place
 		}
 		chain = append(chain, b)
 	}
@@ -183,7 +183,7 @@ func fir(filters []eqFilter, rate int) ([]float64, error) {
 			return x, nil
 		}
 	}
-	return nil, lineError(line, "%w", errTooNarrow)
+	return nil, lineError(at, "%w", errTooNarrow)
 }
 
 // cut takes the end off that adds less than this part of the whole.

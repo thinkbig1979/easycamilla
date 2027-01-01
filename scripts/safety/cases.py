@@ -1121,8 +1121,52 @@ def text_file():
     check("and not imported", code == 1 and "bad" not in app("list")[1])
 
 
+def two_text_files():
+    """One text file per speaker: each side gets its own gain, whatever the order of the files, also at another rate."""
+    audio.start()
+    sink("speaker", 100, audible=True)
+    prepare("speaker")
+    tone()  # 1 kHz, -6 dBFS
+    os.makedirs("/tmp/rew")
+
+    def write(name, gain):
+        open("/tmp/rew/" + name, "w").write(f"Room EQ V5.31.3\nFilter  1: ON  PK       Fc    1000 Hz  Gain  {gain} dB  Q 1.000\n")
+        return "/tmp/rew/" + name
+
+    def plays(what, left, right):
+        got = sides("speaker")
+        check(f"{what}: {left} dB left and {right} dB right", abs(got[0] - left) < 0.3 and abs(got[1] - right) < 0.3, f"{got[0]:.1f} and {got[1]:.1f} dBFS")
+
+    left, right, one, two = write("desk left.txt", "-12.0"), write("desk right.txt", " -4.0"), write("one.txt", "-12.0"), write("two.txt", " -4.0")
+    says("one of the two is refused", app("import", left)[1], "left speaker only")
+    code, out = app("import", right, left, "desk")
+    check("the wrong order: no question", code == 0 and "1 or 2" not in out, out)
+    says("the terminal tells the sides", out, "Left: desk left.txt", "Right: desk right.txt")
+    on("-y", "apply", "desk")
+    plays("the wrong order", -18, -10)
+    code, out = app("-y", "import", one, two, "asked")
+    check("unclear names: -y is no answer", code == 1 and "nothing is imported" in out, out)
+    code, out = app("-left", "two.txt", "import", one, two, "asked")
+    check("answered: two.txt is left", code == 0, out)
+    on("-y", "apply", "asked")
+    plays("the answer", -10, -18)
+    app("-y", "off")
+    sh("pw-metadata", "-n", "settings", "0", "clock.force-rate", "96000")
+    time.sleep(0.5)
+    on("start")
+    plays("the answer, at 96 kHz", -10, -18)
+    app("-y", "off")
+    sh("pw-metadata", "-n", "settings", "0", "clock.force-rate", "0")
+    time.sleep(0.5)
+    open("/tmp/rew/main.txt", "w").write("Preamp: -1 dB\nChannel: L\nInclude: one.txt\nChannel: R\nInclude: two.txt\n")
+    code, out = app("import", "/tmp/rew/main.txt", "main")
+    says("the terminal tells what is included", out, "with one.txt", "with two.txt", "Line 1 of two.txt: Room EQ V5.31.3")
+    on("-y", "apply", "main")
+    plays("a file that includes both", -19, -11)
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

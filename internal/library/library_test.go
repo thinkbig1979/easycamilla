@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -430,5 +431,85 @@ func TestMakingTwiceAtOnce(t *testing.T) {
 	}
 	if e, _ = l.Find(e.ID); len(e.Versions[0].Rates) != 3 {
 		t.Errorf("%+v", e.Versions[0].Rates)
+	}
+}
+
+// The answer about left and right must hold when the filters are made again
+// for another rate: also after a restart, and if the names say the opposite.
+func TestTextPairAtAnotherRate(t *testing.T) {
+	for _, c := range []struct{ one, two, left string }{
+		{"a.txt", "b.txt", "b.txt"},                  // names that say nothing
+		{"x left.txt", "x right.txt", "x right.txt"}, // names that say the opposite
+		{"x right.txt", "x left.txt", ""},            // clear names, given the other way around
+	} {
+		l := open(t)
+		dir := t.TempDir()
+		// The left file has -20 dB, and both include the same file with -1 dB.
+		left := c.left
+		if left == "" {
+			left = "x left.txt"
+		}
+		for _, name := range []string{c.one, c.two} {
+			s := "Preamp: -3 dB\nInclude: both.txt\n"
+			if name == left {
+				s = "Preamp: -20 dB\nInclude: both.txt\n"
+			}
+			put(t, filepath.Join(dir, name), []byte(s))
+		}
+		put(t, filepath.Join(dir, "both.txt"), []byte("Preamp: -1 dB\n"))
+		src := importer.Source{Paths: []string{filepath.Join(dir, c.one), filepath.Join(dir, c.two)}, Left: c.left, Rate: 48000}
+		if c.one == "a.txt" {
+			if _, err := l.Import(importer.Source{Paths: src.Paths}, ""); !errors.Is(err, importer.ErrSides) {
+				t.Errorf("imports without an answer: %v", err)
+			}
+		}
+		e, err := l.Import(src, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(dir); err != nil { // the library has all it needs
+			t.Fatal(err)
+		}
+		for _, rate := range []int{48000, 96000, 44100, 96000} {
+			again, err := Open(l.dir) // as after a restart
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, _, err := again.LoadAt(e.ID, 0, rate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, b := 20*math.Log10(p.Channels[0][0].Taps[0]), 20*math.Log10(p.Channels[1][0].Taps[0])
+			if p.Rate != rate || math.Abs(a+21) > 1e-9 || math.Abs(b+4) > 1e-9 {
+				t.Errorf("%+v at %d Hz: %.2f dB left and %.2f dB right, want -21 and -4", c, rate, a, b)
+			}
+		}
+	}
+}
+
+// A file that includes others is made again from the copies of all of them.
+func TestIncludeAtAnotherRate(t *testing.T) {
+	l, dir := open(t), t.TempDir()
+	put(t, filepath.Join(dir, "main.txt"), []byte("Channel: L\nInclude: left.txt\nChannel: R\nInclude: sub\\right.txt\n"))
+	put(t, filepath.Join(dir, "left.txt"), []byte("Preamp: -20 dB\n"))
+	put(t, filepath.Join(dir, "sub", "right.txt"), []byte("Preamp: -4 dB\n"))
+	e, err := l.Import(from(filepath.Join(dir, "main.txt")), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := l.LoadAt(e.ID, 0, 96000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := p.Channels[0][0].Taps[0], p.Channels[1][0].Taps[0]; p.Rate != 96000 || math.Abs(a-.1) > 1e-9 || math.Abs(20*math.Log10(b)+4) > 1e-9 {
+		t.Errorf("%v and %v", a, b)
+	}
+	path := filepath.Join(l.dir, e.ID, "v1", "original", "sub", "right.txt")
+	put(t, path, []byte("Preamp: 40 dB\n"))
+	if _, _, err := l.LoadAt(e.ID, 0, 44100); err == nil || !strings.Contains(err.Error(), "has changed") {
+		t.Error(err)
 	}
 }

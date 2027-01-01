@@ -31,6 +31,9 @@ type Version struct {
 	Sums     map[string]string `json:"sha256"` // every file of the version
 	Rate     int               `json:"rate"`
 	Channels int               `json:"channels"`
+	// Sides are the names of two text files, left first: the answer of the user
+	// about left and right, which counts when filters are made again.
+	Sides []string `json:"sides,omitempty"`
 	// Rates are the main files for other sample rates than Rate. They are added
 	// when they are needed. A text file has its first rate here too.
 	Rates map[int]string `json:"rates,omitempty"`
@@ -299,7 +302,7 @@ func (l *Library) add(e *Entry, b *importer.Bundle) error {
 	}
 	v.Rate, v.Channels = q.Rate, len(q.Channels)
 	if b.Kind == importer.Text {
-		v.Rates = map[int]string{v.Rate: v.File}
+		v.Sides, v.Rates = b.Sides, map[int]string{v.Rate: v.File}
 	}
 	next := *e
 	next.Versions = append(slices.Clone(e.Versions), v)
@@ -409,7 +412,11 @@ func (l *Library) makeRate(id string, old Version, rate int) (e Entry, v Version
 	// This takes the time, so it is not under the lock.
 	b := &importer.Bundle{}
 	if old.Kind == importer.Text {
-		b, err = importer.Open(importer.Source{Paths: []string{filepath.Join(dir, originals, filepath.Base(old.Source))}, Rate: rate})
+		files := []string{filepath.Join(dir, originals, filepath.Base(old.Source))}
+		if len(old.Sides) == 2 {
+			files = []string{filepath.Join(dir, originals, old.Sides[0]), filepath.Join(dir, originals, old.Sides[1])}
+		}
+		b, err = importer.Remake(files, rate)
 	} else if b.Profile, err = importer.Load(filepath.Join(dir, old.File)); err == nil {
 		b.Profile, err = importer.Convert(b.Profile, rate)
 	}

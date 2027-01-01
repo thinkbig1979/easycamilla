@@ -77,8 +77,8 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 			s.Library[0].Current, s.Library[0].Versions = 2, []library.Version{{Number: 1, Rate: 48000, Channels: 2}, {Number: 2, Rate: 48000, Channels: 2}}
 		}), false, []string{"version 1 of 2"}, ""},
 		"converted": {change(func(s *State) {
-			s.Library[1].Versions[1] = library.Version{Number: 2, Kind: importer.WAV, Rate: 44100, Channels: 2, Rates: map[int]string{48000: "x"}}
-		}), false, []string{"44.1 kHz, also converted to 48 kHz"}, ""},
+			s.Library[1].Versions[1] = library.Version{Number: 2, Kind: importer.WAV, Rate: 44100, Channels: 2, Imported: s.Now.AddDate(0, 0, -3), Rates: map[int]string{48000: "x", 96000: "x"}}
+		}), false, []string{"FIR, 44.1 kHz, converted to 48 and 96 kHz, imported 29 Dec 2026, version 2 of 2"}, ""},
 		"stopped": {change(func(s *State) {
 			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Problem: "CamillaDSP stopped"}}
 		}), true, []string{"The filters have stopped"}, "Space"},
@@ -95,6 +95,11 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 			for _, s := range c.want {
 				if !strings.Contains(screen, s) {
 					t.Errorf("%q is not on screen:\n%s", s, screen)
+				}
+			}
+			if name == "converted" {
+				if n, ok := tt.Find(c.want[0]); !ok || n.Rect.H > 24 {
+					t.Errorf("the line wraps: %+v", n)
 				}
 			}
 			if c.not != "" && strings.Contains(screen, c.not) {

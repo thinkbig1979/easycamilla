@@ -15,7 +15,7 @@ import (
 // curve is a GraphicEQ line: gains at frequencies, with straight lines between
 // them on a logarithmic frequency scale, and flat outside them.
 type curve struct {
-	line   int
+	place
 	points []point // by frequency
 }
 
@@ -127,7 +127,7 @@ func curveFIR(curves []curve, rate int) ([]float64, error) {
 			return taps, nil
 		}
 	}
-	return nil, lineError(curves[0].line, "this curve is too steep: the filter would be %.0f dB off", math.Ceil(off))
+	return nil, lineError(curves[0].place, "this curve is too steep: the filter would be %.0f dB off", math.Ceil(off))
 }
 
 // minimumPhase makes a filter with these gains in dB, from 0 Hz to half the

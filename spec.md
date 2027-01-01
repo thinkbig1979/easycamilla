@@ -127,8 +127,10 @@ One window, no navigation. Secondary functions open as dialogs.
 | One mono WAV file | Ask if it is for both sides. Refused if its name says one side | 2 |
 | `.irs` file, for convolvers on Android | The same as `.wav`: it is a WAV file with another name | 2 |
 | Text file with EQ filters (`.txt`) | Converted to one FIR per side, see 4.4 | 2 |
+| Two text files, one per speaker | Left and right as with two WAV files. This is what Room EQ Wizard gives | 2 |
+| One text file whose name says one side | Refused, unless it has a `Channel` line: then it says itself what it does | 2 |
 
-In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. Then comes a text file with at least one command, and then WAV files. If a folder or a drop holds more than one correction, such as the results of AutoEq for one headphone, the app does not choose. It lists them, with the sample rate of each WAV file and which one fits the system, and asks for one of them. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
+In a folder, a `.yml` file goes first, because it says how the WAV files next to it are used. Then comes a text file with at least one command, and then WAV files. A text file that includes all the others goes first, and two text files that are clearly left and right are a pair. If a folder or a drop holds more than one correction, such as the results of AutoEq for one headphone, the app does not choose. It lists them, with the sample rate of each WAV file and which one fits the system, and asks for one of them. A table (`.csv`) is refused: it can be a measurement as well as a correction, and a measurement used as a correction can be loud.
 
 If a file contains anything the app cannot carry over exactly, the import stops and names it. Nothing is dropped silently.
 
@@ -161,7 +163,7 @@ Gain at or below 0 dB does not exclude every overload, since peaks depend on the
 
 The notation is that of Equalizer APO, which other programs write too. Our reader is written from the public reference of that notation and the Audio EQ Cookbook, not from the source of that program, which has another licence.
 
-**Read:** `Preamp`, `Filter` (PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS, HSC), `Channel` (L, R, 1, 2, all), `Delay`, `GraphicEQ`, `Convolution`, and `Device: all`.
+**Read:** `Preamp`, `Filter` (PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS, HSC), `Channel` (L, R, 1, 2, all), `Delay`, `GraphicEQ`, `Convolution`, `Include`, and `Device: all`.
 
 - Several preamps and delays add up. Each delay is rounded to a sample.
 - Defaults: Q 0.7071 for LP, HP and BP, Q 30 for NO, and a slope of 0.9 (10.8 dB) for a shelf. `Fc` is the centre of a shelf, except for LS and HS with a slope or a Q: then it is the corner.
@@ -170,7 +172,15 @@ The notation is that of Equalizer APO, which other programs write too. Our reade
 
 - `GraphicEQ` gives gains at frequencies, in any order. Between two points the gain in dB is a straight line on a logarithmic frequency scale, and it is flat outside them. Gains below -100 dB count as -100 dB. A dot is always a decimal mark here.
 
-**Refused, with the line number and the reason:** Copy, Include, Device (other than all), Stage (other than post-mix), conditions, formulas, plugins, loudness correction, IIR coefficients, another channel than left and right, a command in the wrong capitals, an unknown word in a filter, a value that is missing or not a number, a frequency at or above half the sample rate, and a shelf with `BW`. Equalizer APO skips a line that it cannot read. Here nobody must hear half a correction.
+**Refused, with the line number and the reason:** Copy, Device (other than all), Stage (other than post-mix), conditions, formulas, plugins, loudness correction, IIR coefficients, another channel than left and right, a command in the wrong capitals, an unknown word in a filter, a value that is missing or not a number, a frequency at or above half the sample rate, and a shelf with `BW`. Equalizer APO skips a line that it cannot read. Here nobody must hear half a correction.
+
+**Two files, one per speaker.** Each file works on its own speaker. So `Channel: all` changes nothing there, and another `Channel` line is refused. The library stores which file is for the left speaker, because filters for another sample rate are made later, and nobody is asked then. Files from two folders are fine, unless they name two different files with the same name.
+
+**Include.** A file can include `.txt` files from its own folder or below it, with the same guard as `Convolution`. Channels that are selected before the `Include` line hold in the included file. The dialog says which files each side uses, an error names the file and the line, and the library keeps a copy of every file. A file that includes itself, also through another one, is refused. The public reference leaves three cases open, and programs can differ there, so they are refused:
+
+- Lines after an `Include` whose file chose other channels, without a new `Channel` line in between.
+- An included file that chooses another channel, while it is included for one side.
+- `Include` or `Convolution` in an included file from another folder: it is not clear from which folder that name counts.
 
 **Listed in the dialog and the terminal:** lines without a command, and commands that are switched off with `#`. If all of them are, the import says that no filter is switched on.
 
@@ -182,7 +192,7 @@ The notation is that of Equalizer APO, which other programs write too. Our reade
 
 **Accuracy**, against scipy at 44.1, 48, 96 and 192 kHz: -110 dB or better for each type of filter, relative to its highest gain. The filters of CamillaDSP itself differ by -110 dB or less. Curves: 0.1 dB, and the same phase as an independent calculation with 4 million points.
 
-**Limits:** 4 MB, 20,000 lines, 100 filters per side, 16 curves with 20,000 points, 8 convolution lines, 100 dB for one value, and 5 s of delay.
+**Limits:** 4 MB and 20,000 lines for all files together, 32 `Include` lines, 8 files deep, 100 filters per side, 16 curves with 20,000 points, 8 convolution lines, 100 dB for one value, and 5 s of delay.
 
 ### 4.5 Filters at another sample rate
 

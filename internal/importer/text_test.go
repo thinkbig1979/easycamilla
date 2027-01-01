@@ -145,7 +145,6 @@ func TestTextRefuses(t *testing.T) {
 	for s, want := range map[string]string{
 		// Not exactly the same possible.
 		"\nCopy: L=R":                 "line 2: Copy",
-		"Include: a.txt":              "line 1: Include",
 		"Device: Speakers":            "line 1: Device",
 		"Stage: pre-mix":              "line 1: Stage",
 		"If: sampleRate == 48000":     "line 1: If",
@@ -309,7 +308,7 @@ func TestChooseTheTextFile(t *testing.T) {
 		"text and its WAV":      {map[string][]byte{"eq.txt": []byte("Convolution: a.wav"), "a.wav": ok}, nil, Text, ""},
 		"both dropped":          {map[string][]byte{"eq.txt": []byte("Convolution: a.wav"), "a.wav": ok}, []string{"a.wav", "eq.txt"}, Text, ""},
 		"two texts":             {map[string][]byte{"a.txt": eq, "b.txt": eq}, nil, "", "2 corrections"},
-		"two texts dropped":     {map[string][]byte{"a.txt": eq, "b.txt": eq}, []string{"a.txt", "b.txt"}, "", "2 corrections"},
+		"three texts dropped":   {map[string][]byte{"a.txt": eq, "b.txt": eq, "c.txt": eq}, []string{"a.txt", "b.txt", "c.txt"}, "", "3 corrections"},
 		"one on, one off":       {map[string][]byte{"a.txt": eq, "b.txt": off}, nil, Text, ""},
 		"all off":               {map[string][]byte{"b.txt": off}, nil, "", "remove the #"},
 		"WAV files and prose":   {map[string][]byte{"x L.wav": ok, "x R.wav": ok, "readme.txt": prose}, nil, WAV, ""},
@@ -508,12 +507,18 @@ func TestFiltersAgainstCamillaDSP(t *testing.T) {
 // Nothing that comes from a file may crash, hang or use much memory.
 func FuzzText(f *testing.F) {
 	for _, s := range []string{"Preamp: -6.5 dB\nFilter 1: ON PK Fc 50.0 Hz Gain -10.0 dB Q 2.50\n", "Channel: L R\nDelay: 5 ms\nFilter: ON LSC 10.8 dB Fc 300 Hz Gain 5 dB\n",
-		"GraphicEQ: 20 1.0; 100 -0.0; 1000 20\n", "Convolution: a.wav\n", "# Filter: ON HS 12 dB Fc 20000 Hz Gain -18 dB\n", "If: a\nEval: `x`\n", "\xff\xfeP\x00", "Filter: ON PK Fc 1.250 Hz Gain 1,5 dB BW Oct 0.1\r"} {
+		"GraphicEQ: 20 1.0; 100 -0.0; 1000 20\n", "Convolution: a.wav\n", "# Filter: ON HS 12 dB Fc 20000 Hz Gain -18 dB\n", "If: a\nEval: `x`\n", "\xff\xfeP\x00", "Filter: ON PK Fc 1.250 Hz Gain 1,5 dB BW Oct 0.1\r",
+		"Channel: L\nInclude: l.txt\nChannel: R\nInclude: s/r.txt\n", "Include: l.txt\nPreamp: 1 dB\nInclude: eq.txt\n", "Include: c.txt\nInclude: ../x.txt\n"} {
 		f.Add([]byte(s))
 	}
 	dir := f.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.wav"), wav(48000, 1, .5), 0o600); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "s"), 0o700); err != nil {
 		f.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"a.wav": wav(48000, 1, .5), "l.txt": []byte("Channel: L\nPreamp: -1 dB\nConvolution: a.wav\n"), "s/r.txt": []byte(peak), "c.txt": []byte("Include: l.txt\nInclude: c.txt\n")} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			f.Fatal(err)
+		}
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		start := time.Now()

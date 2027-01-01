@@ -368,6 +368,52 @@ func TestUnclearSidesAreAsked(t *testing.T) {
 	f.expect(t, "check /x/one.wav + /x/two.wav", "import /x/one.wav + /x/two.wav (left: two.wav) as Desk", "apply new")
 }
 
+// Two text files, one per speaker. What each file does stays true after a swap.
+func TestTwoTextFiles(t *testing.T) {
+	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.Text, Sides: []string{"Desk left.txt", "Desk right.txt"},
+		Facts:   []string{"Desk left.txt: 19 filters", "Desk right.txt: 13 filters", "Works at every sample rate"},
+		Ignored: []string{"Line 1 of Desk left.txt: Filter Settings file", "Line 3 of Desk left.txt: Room EQ V5.31.3", "Line 1 of Desk right.txt: Filter Settings file", "Line 3 of Desk right.txt: Room EQ V5.31.3"}}}
+	tt := start(t, f)
+	tt.DropFiles("Library", "/x/Desk right.txt", "/x/Desk left.txt")
+	tt.Advance(time.Second)
+	sees(t, tt, "Left: Desk left.txt", "Right: Desk right.txt", "Desk left.txt: 19 filters", "Line 3 of Desk right.txt")
+	shot(tt, "import-text-pair")
+	if n, ok := tt.Find("Import and apply"); !ok || n.Rect.Y+n.Rect.H > 560 { // the smallest window
+		t.Errorf("the dialog is too tall: %+v", n)
+	}
+	tap(tt, "Swap left and right")
+	sees(t, tt, "Left: Desk right.txt", "Right: Desk left.txt", "Desk left.txt: 19 filters")
+	tap(tt, "Import only")
+	f.expect(t, "check /x/Desk right.txt + /x/Desk left.txt", "import /x/Desk right.txt + /x/Desk left.txt (left: Desk right.txt) as Desk")
+}
+
+// In the smallest window, everything can be reached.
+func TestLongImportInASmallWindow(t *testing.T) {
+	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.Text, Ask: true, Sides: []string{"one.txt", "two.txt"},
+		Facts: []string{"one.txt: 19 filters", "two.txt: 13 filters", "Works at every sample rate", "The filters make the sound 9 dB softer, bypass is matched to that", "Lowered by 3.0 dB to prevent overload"}}}
+	for i := range 12 {
+		f.preview.Ignored = append(f.preview.Ignored, fmt.Sprintf("Line %d of one.txt: Notes: x", i+1))
+	}
+	tt := gowakutest.New(t, App{Backend: f, Sync: true}, gowakutest.Options{Width: 560, Height: 560, Scale: 2})
+	tt.Advance(time.Second)
+	tt.DropFiles("Library", "/x/one.txt", "/x/two.txt")
+	tt.Advance(time.Second)
+	tap(tt, "two.txt")
+	shot(tt, "import-small")
+	tap(tt, "Import and apply")
+	f.expect(t, "check /x/one.txt + /x/two.txt", "import /x/one.txt + /x/two.txt (left: two.txt) as Desk", "apply new")
+}
+
+// The dialog names the files that were read for each side.
+func TestTextFileWithIncludes(t *testing.T) {
+	f := &fake{preview: client.Preview{Name: "Desk", Kind: importer.Text, Facts: []string{"Left: 19 filters, volume -6 dB, with left.txt", "Right: 13 filters, volume -6 dB, with right.txt", "Works at every sample rate"}}}
+	tt := start(t, f)
+	tt.DropFiles("Library", "/x/Desk.txt")
+	tt.Advance(time.Second)
+	sees(t, tt, "with left.txt", "with right.txt")
+	shot(tt, "import-include")
+}
+
 // A new version can need the same answer.
 func TestReplaceAsksForTheSidesToo(t *testing.T) {
 	f := &fake{list: profiles("a"), preview: client.Preview{Name: "Desk", Kind: importer.WAV, Sides: []string{"one.wav", "two.wav"}, Ask: true}}

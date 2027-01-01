@@ -1,3 +1,3 @@
 - `golden.json`: expected responses, made by `golden.py` with scipy.
 - `autoeq/`: two results of [AutoEq](https://github.com/jaakkopasanen/AutoEq), with its MIT licence.
-- `rew-style.txt`: written for this test in the layout that Room EQ Wizard uses for text exports. It is not an export.
+- `rew-style.txt`, and `rew-style left.txt` with `rew-style right.txt`: written for these tests in the layout that Room EQ Wizard uses for text exports. They are not exports.

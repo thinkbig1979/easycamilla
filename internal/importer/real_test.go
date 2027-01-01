@@ -65,8 +65,8 @@ func TestRealCurves(t *testing.T) {
 		if os.IsNotExist(err) {
 			continue
 		}
-		p, err := parse(raw)
-		if err != nil {
+		p := &texts{}
+		if err := p.main(".", name, raw, []int{0, 1}); err != nil {
 			t.Fatal(err)
 		}
 		for _, rate := range []int{44100, 48000, 96000} {

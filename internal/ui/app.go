@@ -396,7 +396,13 @@ func (d *importDialogState) Build(ctx gowaku.BuildContext) gowaku.Widget {
 	default:
 		actions = append(actions, button("Import only", control.ButtonNormal, only), button("Import and apply", control.ButtonPrimary, act(func() { w.add(src, d.name, true) })))
 	}
-	return overlay.Dialog{Title: title, Width: 480, Actions: actions, Content: column(rows...)}
+	content := column(rows...)
+	if len(rows) > 9 {
+		// The buttons must stay on screen, also in the smallest window. A Scroll
+		// takes all the height there is, so a short dialog goes without.
+		content = basic.Flexible{Fit: layout.FitLoose, Child: basic.Scroll{Child: content}}
+	}
+	return overlay.Dialog{Title: title, Width: 480, Actions: actions, Content: content}
 }
 
 func themed(f func(*theme.Theme) gowaku.Widget) gowaku.Widget {

@@ -434,12 +434,18 @@ func (m Main) row(ctx gowaku.BuildContext, th *theme.Theme, e library.Entry) gow
 	}
 	for _, v := range e.Versions {
 		if v.Number == e.Current {
-			kind := fmt.Sprintf("FIR, %d channels, %g kHz", v.Channels, float64(v.Rate)/1000)
+			kind := fmt.Sprintf("FIR, %g kHz", float64(v.Rate)/1000)
 			if v.Kind == importer.Text {
 				kind = "EQ filters, every sample rate"
+			} else if v.Channels != 2 {
+				kind += fmt.Sprintf(", %d channels", v.Channels)
 			}
+			var rates []string
 			for _, r := range v.Converted() {
-				kind += fmt.Sprintf(", also converted to %g kHz", float64(r)/1000)
+				rates = append(rates, fmt.Sprintf("%g", float64(r)/1000))
+			}
+			if len(rates) > 0 { // short, so that it stays on one line
+				kind += ", converted to " + strings.Join(rates, " and ") + " kHz"
 			}
 			detail = kind + ", imported " + when(v.Imported, m.State.Now)
 			if len(e.Versions) > 1 {

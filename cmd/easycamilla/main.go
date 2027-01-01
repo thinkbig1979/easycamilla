@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,7 +67,7 @@ Settings
 -y before the command answers yes to questions about louder sound.
 <files> is one of these, or a folder that holds just that:
   the .yml file of a Cavern export
-  a text file with EQ filters
+  a text file with EQ filters, or one for left and one for right
   a stereo WAV file with filters, or one WAV file for left and one for right
   (the name can also end in .irs)
 
@@ -409,16 +410,15 @@ func answer(question string) string {
 	return strings.TrimSpace(line)
 }
 
-// source takes the files of a correction from the arguments: one, or two WAV
-// files. The rest is something else, such as a name.
+// source takes the files of a correction from the arguments: one, or several
+// text or WAV files. The rest is something else, such as a name.
 func source(args []string) (src importer.Source, rest []string) {
 	n := 1
-	isWav := func(s string) bool {
-		s = strings.ToLower(s)
-		return strings.HasSuffix(s, ".wav") || strings.HasSuffix(s, ".irs")
+	several := func(s string) bool {
+		return slices.Contains([]string{".wav", ".irs", ".txt"}, strings.ToLower(filepath.Ext(s)))
 	}
-	if len(args) > 1 && isWav(args[0]) && isWav(args[1]) {
-		n = 2
+	for several(args[0]) && n < len(args) && several(args[n]) {
+		n++
 	}
 	return importer.Source{Paths: args[:n], Left: left, Both: both}, args[n:]
 }
@@ -433,6 +433,9 @@ func answered(src importer.Source) (importer.Source, error) {
 		fmt.Println("NOTE: these filters cannot be applied now:", err)
 	} else if note != "" {
 		fmt.Println(note + ".")
+	}
+	for _, f := range b.Facts {
+		fmt.Println(f)
 	}
 	for i, l := range b.Ignored {
 		if i == 0 {
@@ -456,6 +459,8 @@ func answered(src importer.Source) (importer.Source, error) {
 			return src, fmt.Errorf("nothing is imported: %w. In a script, use: easycamilla -both import ...", importer.ErrBoth)
 		}
 		src.Both = true
+	case len(b.Sides) == 2:
+		fmt.Printf("Left: %s\nRight: %s\n", importer.Clean(b.Sides[0]), importer.Clean(b.Sides[1]))
 	}
 	return src, nil
 }

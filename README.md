@@ -56,7 +56,7 @@ Open EasyCamilla from your menu. If you don't have CamillaDSP, it offers to down
 
 1. Get your correction as files:
    - From Cavern QuickEQ, export for CamillaDSP. You get a `.yml` file and one WAV file per channel. Keep them together in one folder.
-   - From Room EQ Wizard, AutoEq and other programs, take the text file with EQ filters, in the notation of Equalizer APO. It has lines such as `Filter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 1.4`, or one long line that starts with `GraphicEQ:`.
+   - From Room EQ Wizard, AutoEq and other programs, take the text file with EQ filters, in the notation of Equalizer APO. It has lines such as `Filter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 1.4`, or one long line that starts with `GraphicEQ:`. Room EQ Wizard gives one file per speaker: choose both together. A text file that includes others works too.
    - Or export WAV files with the filters: one stereo file, or one file for left and one for right. Impulse responses for Android (`.irs`) work too.
 2. Drop the folder or the files on the window, or press Ctrl+O and choose them. EasyCamilla keeps its own copy.
 3. Choose "Import and apply", and play some music.

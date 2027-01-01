@@ -106,7 +106,7 @@ def whole_file(name):
     return name, "file:" + name, response
 
 
-cases += [whole_file("autoeq/HD 600 ParametricEQ.txt"), whole_file("rew-style.txt")]
+cases += [whole_file("autoeq/HD 600 ParametricEQ.txt"), whole_file("rew-style.txt"), whole_file("rew-style left.txt"), whole_file("rew-style right.txt")]
 
 out = []
 for name, text, f in cases:

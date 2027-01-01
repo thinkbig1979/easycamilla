@@ -25,21 +25,22 @@ import (
 
 // Limits for files that can come from anywhere.
 const (
-	maxTextBytes = 4 << 20
-	maxLines     = 20000
-	maxFilters   = 100   // per side
-	maxFiles     = 8     // Convolution lines
-	maxDB        = 100   // of one value
-	maxPoints    = 20000 // of all curves
+	maxTextBytes = 4 << 20 // of all text files together
+	maxLines     = 20000   // the same
+	maxFilters   = 100     // per side
+	maxFiles     = 8       // Convolution lines
+	maxDB        = 100     // of one value
+	maxPoints    = 20000   // of all curves
 	maxCurves    = 16
 	maxDelay     = 5   // seconds
 	maxListed    = 200 // ignored lines
+	maxIncludes  = 32  // Include lines that are followed
+	maxDepth     = 8   // files that include each other
 )
 
 // refused are the commands that we cannot do exactly.
 var refused = map[string]string{
 	"Copy":               "mixes or copies channels, which is not supported",
-	"Include":            "reads another file. Put the lines of that file in this one instead",
 	"Device":             "limits the filters to some devices. Keep only the filters for this output, without the Device line",
 	"Stage":              "chooses another place for the filters, which is not supported",
 	"If":                 "is a condition, which is not supported. Keep only the lines that you need",
@@ -51,7 +52,7 @@ var refused = map[string]string{
 	"LoudnessCorrection": "changes with the volume, which is not supported",
 }
 
-var allowed = []string{"Preamp", "Delay", "Channel", "Filter", "Convolution", "GraphicEQ"}
+var allowed = []string{"Preamp", "Delay", "Channel", "Filter", "Convolution", "GraphicEQ", "Include"}
 
 // command finds the command of a line. wrong is the right spelling, if only
 // the capitals differ.
@@ -87,13 +88,26 @@ var (
 	switched = regexp.MustCompile(`^(ON|OFF)\b`)
 )
 
-func lineError(line int, format string, a ...any) error {
-	return fmt.Errorf("line %d: %w", line, fmt.Errorf(format, a...))
+// place is a line of a text file. The file has no name if it is the only one.
+type place struct {
+	file string
+	line int
+}
+
+func (p place) String() string {
+	if p.file == "" {
+		return fmt.Sprintf("line %d", p.line)
+	}
+	return fmt.Sprintf("line %d of %s", p.line, clean(p.file))
+}
+
+func lineError(at place, format string, a ...any) error {
+	return fmt.Errorf("%v: %w", at, fmt.Errorf(format, a...))
 }
 
 type convolution struct {
-	line    int
-	name    string // as in the file
+	place
+	name    string // of the original
 	channel int    // of the file, counted around
 }
 
@@ -105,6 +119,7 @@ type chain struct {
 	files   []convolution
 	curves  []curve
 	delays  []delay
+	from    []string // the included files that do something here
 }
 
 type delay struct {
@@ -112,12 +127,26 @@ type delay struct {
 	ms    bool // otherwise samples
 }
 
-// parsed is a text file, for any sample rate.
-type parsed struct {
-	sides   [2]chain
-	ignored []string
-	active  int // lines that do something
-	off     int // filters that are switched off
+// texts is what a text file does, with the files that it includes, for any
+// sample rate. Or what two text files do, each for its own side.
+type texts struct {
+	sides     [2]chain
+	ignored   []string
+	originals []Original
+	mains     []string // the names of the one or two files
+	channel   bool     // a line chooses channels
+	active    int      // lines that do something
+	off       int      // filters that are switched off
+
+	wavs map[string][][]float64 // by the name of the original
+	own  int                    // the sample rate of the WAV files
+
+	pair  bool
+	named bool     // there is more than one file, so a place has its name
+	dir   string   // where the names of files count from
+	stack []string // the files that are being read, the main one first
+
+	size, lines, includes, files, points, curves int // for the limits
 }
 
 // decode returns the lines of a text file from any system.
@@ -174,36 +203,130 @@ func clean(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func parse(raw []byte) (*parsed, error) {
-	lines, err := decode(raw)
-	if err != nil {
-		return nil, err
+// main reads a file of the user, for these sides.
+func (t *texts) main(dir, name string, raw []byte, on []int) error {
+	t.dir, t.stack, t.mains = dir, []string{name}, append(t.mains, name)
+	err := t.keep(Original{name, raw})
+	var lines []string
+	if err == nil {
+		lines, err = t.load(raw)
 	}
-	p := &parsed{}
-	ignore := func(format string, a ...any) { p.ignored = append(p.ignored, fmt.Sprintf(format, a...)) }
-	on := []int{0, 1} // the sides that the lines apply to
-	files, points, curves := 0, 0, 0
+	if err != nil {
+		if t.pair {
+			err = fmt.Errorf("%s: %w", clean(name), err)
+		}
+		return err
+	}
+	t.named = t.pair || slices.ContainsFunc(lines, isInclude)
+	active, off := t.active, t.off
+	if _, _, err := t.read(lines, on); err != nil || t.active > active {
+		return err
+	}
+	file, none := "this file", ""
+	if t.pair {
+		file, none = clean(name), ". If this speaker needs none, add the line: Preamp: 0 dB"
+	}
+	if t.off > off {
+		return fmt.Errorf("no filter is switched on in %s. Open it in a text editor, and remove the # before the one you want, or change OFF to ON%s", file, none)
+	}
+	return fmt.Errorf("there is no filter in %s%s", file, none)
+}
+
+// keep adds an original. Those of a pair can come from two folders, and go to
+// one place in the library.
+func (t *texts) keep(o Original) error {
+	for _, x := range t.originals {
+		if x.Name == o.Name {
+			if !bytes.Equal(x.Data, o.Data) {
+				return fmt.Errorf("both folders have a file %s, and they differ. Rename one of them", clean(o.Name))
+			}
+			return nil
+		}
+	}
+	t.originals = append(t.originals, o)
+	return nil
+}
+
+// load returns the lines of a text file, within the limits for all files.
+func (t *texts) load(raw []byte) ([]string, error) {
+	if t.size += len(raw); t.size > maxTextBytes {
+		return nil, fmt.Errorf("together, the text files are larger than %d MB", maxTextBytes>>20)
+	}
+	lines, err := decode(raw)
+	if t.lines += len(lines); err == nil && t.lines > maxLines {
+		err = fmt.Errorf("together, the text files have more than %d lines", maxLines)
+	}
+	return lines, err
+}
+
+// include reads the file of an Include line, for these sides. The result tells
+// if its last Channel line leaves other sides selected.
+func (t *texts) include(at place, value string, on []int) (name string, moved bool, err error) {
+	if t.includes++; t.includes > maxIncludes {
+		return "", false, lineError(at, "there are more than %d Include lines", maxIncludes)
+	}
+	if len(t.stack) > maxDepth {
+		return "", false, lineError(at, "the files include each other more than %d files deep", maxDepth)
+	}
+	o, err := t.beside(value, true)
+	if err != nil {
+		return "", false, lineError(at, "%w", err)
+	}
+	if i := slices.Index(t.stack, o.Name); i >= 0 {
+		through := ""
+		if rest := t.stack[i+1:]; len(rest) > 0 {
+			through = ", through " + list(rest)
+		}
+		return "", false, lineError(at, "%s includes itself%s", clean(o.Name), through)
+	}
+	lines, err := t.load(o.Data)
+	if err != nil {
+		if t.size <= maxTextBytes && t.lines <= maxLines { // it is about this file
+			err = fmt.Errorf("%s: %w", clean(o.Name), err)
+		}
+		return "", false, lineError(at, "%w", err)
+	}
+	t.stack = append(t.stack, o.Name)
+	after, loose, err := t.read(lines, on)
+	t.stack = t.stack[:len(t.stack)-1]
+	return o.Name, loose != "" || !slices.Equal(after, on), err
+}
+
+// read reads the lines of the last file of the stack. It starts with these
+// sides selected, and returns those at the end. The reference of this notation
+// does not say if a choice of channels in an included file holds after it.
+// loose is such a file, if no Channel line came after it.
+func (t *texts) read(lines []string, start []int) (on []int, loose string, err error) {
+	file, included := t.stack[len(t.stack)-1], len(t.stack) > 1
+	on = start
 	for i, line := range lines {
-		n := i + 1
+		at := place{line: i + 1}
+		if t.named {
+			at.file = file
+		}
+		ignore := func(format string, a ...any) {
+			s := at.String()
+			t.ignored = append(t.ignored, strings.ToUpper(s[:1])+s[1:]+fmt.Sprintf(format, a...))
+		}
 		if line = strings.TrimSpace(line); line == "" {
 			continue
 		}
 		if line[0] == '#' {
 			if line = strings.TrimSpace(strings.TrimLeft(line, "#")); isCommand(line) {
-				p.off++
-				ignore("Line %d, switched off by #: %s", n, clean(line))
+				t.off++
+				ignore(", switched off by #: %s", clean(line))
 			}
 			continue
 		}
 		name, value, wrong := command(line)
 		if wrong != "" {
-			return nil, lineError(n, "write %q with these capitals, otherwise other programs skip the line", wrong)
+			return nil, "", lineError(at, "write %q with these capitals, otherwise other programs skip the line", wrong)
 		}
 		if name == "" {
-			ignore("Line %d: %s", n, clean(line))
+			ignore(": %s", clean(line))
 			continue
 		}
-		if name != "Convolution" { // a file name can have a #
+		if name != "Convolution" && name != "Include" { // a file name can have a #
 			value, _, _ = strings.Cut(value, "#")
 			value = strings.TrimSpace(value)
 		}
@@ -211,27 +334,66 @@ func parse(raw []byte) (*parsed, error) {
 			continue
 		}
 		if why := refused[name]; why != "" {
-			return nil, lineError(n, "%s %s", name, why)
+			return nil, "", lineError(at, "%s %s", name, why)
 		}
 		if strings.Contains(value, "`") {
-			return nil, lineError(n, "formulas are not supported. Write the value itself")
+			return nil, "", lineError(at, "formulas are not supported. Write the value itself")
+		}
+		if name == "Convolution" || name == "Include" {
+			if value == "" {
+				return nil, "", lineError(at, "the name of the %s file is missing", map[string]string{"Convolution": "WAV", "Include": "text"}[name])
+			} else if strings.Contains(file, "/") {
+				return nil, "", lineError(at, "it is not clear from which folder this name counts. Put %s and the file it names in the folder of the main file", clean(file))
+			}
+		}
+		if loose != "" && name != "Channel" {
+			return nil, "", lineError(at, "%s chooses a channel, and programs can differ in what that does to the lines after it. Put a Channel line before this one", clean(loose))
 		}
 		// each changes the selected sides.
 		each := func(f func(i int, c *chain)) {
-			p.active++
+			t.active++
 			for i, side := range on {
-				f(i, &p.sides[side])
+				c := &t.sides[side]
+				f(i, c)
+				for _, name := range t.stack[1:] {
+					if !slices.Contains(c.from, name) {
+						c.from = append(c.from, name)
+					}
+				}
 			}
 		}
 		switch name {
 		case "Channel":
-			if on, err = channels(value); err != nil {
-				return nil, lineError(n, "%w", err)
+			next, err := channels(value)
+			if err != nil {
+				return nil, "", lineError(at, "%w", err)
+			}
+			t.channel = true
+			if t.pair {
+				if len(next) == 1 {
+					return nil, "", lineError(at, "Channel chooses a speaker, but two files were given, one for each speaker. Remove this line, or import the file alone")
+				}
+				continue // all of its own side
+			}
+			if included && len(start) == 1 && !slices.Equal(next, start) {
+				return nil, "", lineError(at, "this file is included for one side, and chooses another channel. Programs can differ in what that does. Remove this line")
+			}
+			on, loose = next, ""
+		case "Include":
+			before := t.active
+			name, moved, err := t.include(at, value, on)
+			if err != nil {
+				return nil, "", err
+			}
+			if t.active == before {
+				ignore(": Include: %s, which has no filter", clean(name))
+			} else if moved {
+				loose = name
 			}
 		case "Preamp":
 			v, err := amount(value, "dB")
 			if err != nil {
-				return nil, lineError(n, "%w. Expected, for example: Preamp: -6 dB", err)
+				return nil, "", lineError(at, "%w. Expected, for example: Preamp: -6 dB", err)
 			}
 			each(func(_ int, c *chain) { c.preamp += v })
 		case "Delay":
@@ -241,51 +403,96 @@ func parse(raw []byte) (*parsed, error) {
 				d.value, err = amount(value, "samples")
 			}
 			if err != nil || d.value < 0 {
-				return nil, lineError(n, "%q is not a delay. Expected, for example: Delay: 2.5 ms", clean(value))
+				return nil, "", lineError(at, "%q is not a delay. Expected, for example: Delay: 2.5 ms", clean(value))
 			}
 			each(func(_ int, c *chain) { c.delays = append(c.delays, d) })
 		case "Filter":
 			f, err := filter(value)
 			if err != nil {
-				return nil, lineError(n, "%w", err)
+				return nil, "", lineError(at, "%w", err)
 			} else if f == nil {
-				p.off++
+				t.off++
 				continue
 			}
-			f.line = n
+			f.place = at
 			each(func(_ int, c *chain) { c.filters = append(c.filters, *f) })
 		case "GraphicEQ":
 			g, err := parseCurve(value)
 			if err != nil {
-				return nil, lineError(n, "%w", err)
+				return nil, "", lineError(at, "%w", err)
 			}
-			g.line = n
-			if curves++; curves > maxCurves {
-				return nil, lineError(n, "there are more than %d GraphicEQ lines", maxCurves)
+			g.place = at
+			if t.curves++; t.curves > maxCurves {
+				return nil, "", lineError(at, "there are more than %d GraphicEQ lines", maxCurves)
 			}
-			if points += len(g.points); points > maxPoints {
-				return nil, lineError(n, "there are more than %d points", maxPoints)
+			if t.points += len(g.points); t.points > maxPoints {
+				return nil, "", lineError(at, "there are more than %d points", maxPoints)
 			}
 			each(func(_ int, c *chain) { c.curves = append(c.curves, g) })
 		case "Convolution":
-			if value == "" {
-				return nil, lineError(n, "the name of the WAV file is missing")
+			if t.files++; t.files > maxFiles {
+				return nil, "", lineError(at, "there are more than %d Convolution lines", maxFiles)
 			}
-			if files++; files > maxFiles {
-				return nil, lineError(n, "there are more than %d Convolution lines", maxFiles)
+			name, err := t.wav(value)
+			if err != nil {
+				return nil, "", lineError(at, "%w", err)
 			}
-			each(func(i int, c *chain) { c.files = append(c.files, convolution{n, value, i}) })
+			each(func(i int, c *chain) { c.files = append(c.files, convolution{at, name, i}) })
 		}
-		for _, c := range p.sides {
+		for _, c := range t.sides {
 			if len(c.filters) > maxFilters {
-				return nil, lineError(n, "there are more than %d filters for one side", maxFilters)
+				return nil, "", lineError(at, "there are more than %d filters for one side", maxFilters)
 			}
 		}
 	}
-	if more := len(p.ignored) - maxListed; more > 0 {
-		p.ignored = append(p.ignored[:maxListed], fmt.Sprintf("And %d more lines", more))
+	return on, loose, nil
+}
+
+// wav reads the file of a Convolution line.
+func (t *texts) wav(value string) (name string, err error) {
+	o, err := t.beside(value, false)
+	if err != nil || t.wavs[o.Name] != nil {
+		return o.Name, err
 	}
-	return p, nil
+	taps, rate, err := readFir(o.Name, o.Data)
+	if err != nil {
+		return "", err
+	}
+	if t.own != 0 && rate != t.own {
+		return "", fmt.Errorf("%s is for %g kHz, another file for %g kHz", o.Name, float64(rate)/1000, float64(t.own)/1000)
+	}
+	if t.wavs == nil {
+		t.wavs = map[string][][]float64{}
+	}
+	t.wavs[o.Name], t.own = taps, rate
+	return o.Name, nil
+}
+
+// beside reads a file next to the main file, and keeps it.
+func (t *texts) beside(name string, text bool) (Original, error) {
+	o, err := beside(t.dir, name, text)
+	if err == nil {
+		err = t.keep(o)
+	}
+	return o, err
+}
+
+// list names some files.
+func list(names []string) string {
+	const show = 4
+	var s []string
+	for _, n := range names[:min(len(names), show)] {
+		s = append(s, clean(n))
+	}
+	if more := len(names) - show; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(s, ", "), more)
+	}
+	return strings.Join(s, ", ")
+}
+
+func isInclude(line string) bool {
+	name, _, _ := command(line)
+	return name == "Include"
 }
 
 func isCommand(line string) bool {
@@ -518,40 +725,23 @@ func filter(value string) (*eqFilter, error) {
 	return f, nil
 }
 
-// openText makes a correction of a text file. The WAV files it names must be
-// in its folder.
+// openText makes a correction of a text file. The files it names must be in its
+// folder.
 func openText(dir, name string, raw []byte, rate int) (*Bundle, error) {
-	p, err := parse(raw)
-	if err != nil {
+	t := &texts{}
+	if err := t.main(dir, name, raw, []int{0, 1}); err != nil {
 		return nil, err
 	}
-	if p.active == 0 && p.off > 0 {
-		return nil, errors.New("no filter is switched on in this file. Open it in a text editor, and remove the # before the one you want, or change OFF to ON")
-	} else if p.active == 0 {
-		return nil, errors.New("there is no filter in this file")
+	return t.bundle(rate)
+}
+
+// bundle makes the filters for a sample rate.
+func (t *texts) bundle(rate int) (b *Bundle, err error) {
+	if more := len(t.ignored) - maxListed; more > 0 {
+		t.ignored = append(t.ignored[:maxListed], fmt.Sprintf("And %d more lines", more))
 	}
-	b := &Bundle{Kind: Text, Originals: []Original{{name, raw}}, Ignored: p.ignored, AnyRate: true}
-	wavs, own := map[string][][]float64{}, 0 // own is the rate of the WAV files
-	for _, c := range append(slices.Clone(p.sides[0].files), p.sides[1].files...) {
-		if wavs[c.name] != nil {
-			continue
-		}
-		o, err := beside(dir, c.name)
-		if err != nil {
-			return nil, lineError(c.line, "%w", err)
-		}
-		taps, r, err := readFir(o.Name, o.Data)
-		if err != nil {
-			return nil, lineError(c.line, "%w", err)
-		}
-		if own != 0 && r != own {
-			return nil, lineError(c.line, "%s is for %g kHz, another file for %g kHz", o.Name, float64(r)/1000, float64(own)/1000)
-		}
-		wavs[c.name], own = taps, r
-		if !slices.ContainsFunc(b.Originals, func(x Original) bool { return x.Name == o.Name }) {
-			b.Originals = append(b.Originals, o)
-		}
-	}
+	b = &Bundle{Kind: Text, Originals: t.originals, Ignored: t.ignored, AnyRate: true}
+	own := t.own
 	if rate == 0 {
 		rate = cmp.Or(own, 48000)
 	}
@@ -560,30 +750,39 @@ func openText(dir, name string, raw []byte, rate int) (*Bundle, error) {
 	} else if own != rate {
 		b.Converted = own
 	}
+	labels := []string{"the left side", "the right side"}
+	if t.pair {
+		labels = []string{clean(t.mains[0]), clean(t.mains[1])}
+	}
 	var sides [2]side
 	for i := range sides {
-		if i == 1 && p.sides[1].same(p.sides[0]) {
+		if i == 1 && t.sides[1].same(t.sides[0]) {
 			sides[1] = sides[0]
 			break
 		}
-		if sides[i], err = p.sides[i].side(rate, own, wavs); err != nil {
+		if sides[i], err = t.sides[i].side(rate, own, t.wavs); err != nil {
 			return nil, err
 		}
-		if err := checkLevel([]string{"the left side", "the right side"}[i], sides[i].taps); err != nil {
+		if err := checkLevel(labels[i], sides[i].taps); err != nil {
 			return nil, err
 		}
 	}
 	b.Profile = made(rate, sides)
-	left, right := p.sides[0].describe(wavs, sides[0].delay, rate), p.sides[1].describe(wavs, sides[1].delay, rate)
-	if b.Facts = []string{"Left: " + left, "Right: " + right}; p.sides[0].same(p.sides[1]) {
+	left, right := t.sides[0].describe(t.wavs, sides[0].delay, rate), t.sides[1].describe(t.wavs, sides[1].delay, rate)
+	switch {
+	case t.pair: // by name, so that it stays true when the user swaps them
+		b.Facts = []string{labels[0] + ": " + left, labels[1] + ": " + right}
+	case t.sides[0].same(t.sides[1]):
 		b.Facts = []string{"Both sides: " + left}
+	default:
+		b.Facts = []string{"Left: " + left, "Right: " + right}
 	}
 	return b, nil
 }
 
 func (c chain) same(d chain) bool {
 	return c.preamp == d.preamp && slices.Equal(c.filters, d.filters) && slices.Equal(c.files, d.files) && slices.Equal(c.delays, d.delays) &&
-		slices.EqualFunc(c.curves, d.curves, func(a, b curve) bool { return a.line == b.line })
+		slices.Equal(c.from, d.from) && slices.EqualFunc(c.curves, d.curves, func(a, b curve) bool { return a.place == b.place })
 }
 
 // side makes the FIR and the delay for a sample rate. own is that of the WAV
@@ -597,7 +796,7 @@ func (c chain) side(rate, own int, wavs map[string][][]float64) (s side, err err
 		for _, f := range c.files {
 			channels := wavs[f.name]
 			if all = convolve(all, channels[f.channel%len(channels)]); len(all) > 2*maxSeconds*own {
-				return s, lineError(f.line, "all files together are too long")
+				return s, lineError(f.place, "all files together are too long")
 			}
 		}
 		if own != rate {
@@ -606,7 +805,7 @@ func (c chain) side(rate, own int, wavs map[string][][]float64) (s side, err err
 			}
 		}
 		if s.taps = convolve(s.taps, all); len(s.taps) > 2*maxMade {
-			return s, lineError(c.files[0].line, "the files and the filters together are too long")
+			return s, lineError(c.files[0].place, "the files and the filters together are too long")
 		}
 	} else {
 		s.room = Room(own, rate) // as late as the other side
@@ -634,16 +833,26 @@ func (c chain) side(rate, own int, wavs map[string][][]float64) (s side, err err
 
 var fullPath = regexp.MustCompile(`^([A-Za-z]:|[\\/])`)
 
-// beside reads a file next to the text file. The system itself refuses a path
-// that leaves the folder, also through a symbolic link.
-func beside(dir, name string) (o Original, err error) {
+// beside reads a file next to the text file: another text, or a WAV file. The
+// system itself refuses a path that leaves the folder, also through a symbolic
+// link.
+func beside(dir, name string, text bool) (o Original, err error) {
+	what, limit := "WAV file", int64(maxWavBytes)
+	if text {
+		what, limit = "file", maxTextBytes
+	}
 	if fullPath.MatchString(name) {
-		return o, fmt.Errorf("%s is a full path. Put the WAV file in the folder of the text file, and write the line with only its name", clean(name))
+		return o, fmt.Errorf("%s is a full path. Put the %s in the folder of the text file, and write the line with only its name", clean(name), what)
 	}
 	outside := fmt.Errorf("%s is outside the folder of the text file", clean(name))
 	o.Name = filepath.ToSlash(filepath.Clean(strings.ReplaceAll(name, `\`, "/")))
 	if !filepath.IsLocal(o.Name) {
 		return o, outside
+	}
+	// An included file is copied and its lines are shown, so it cannot be just
+	// any file of the user.
+	if text && !isText(o.Name) {
+		return o, fmt.Errorf("%s is not a .txt file", clean(name))
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -659,7 +868,7 @@ func beside(dir, name string) (o Original, err error) {
 		return o, err
 	}
 	defer f.Close()
-	o.Data, err = readAll(f, maxWavBytes)
+	o.Data, err = readAll(f, limit)
 	return o, err
 }
 
@@ -690,6 +899,9 @@ func (c chain) describe(wavs map[string][][]float64, delay int, rate int) string
 	}
 	if delay > 0 {
 		parts = append(parts, fmt.Sprintf("delay %.2g ms", float64(delay)/float64(rate)*1000))
+	}
+	if len(c.from) > 0 {
+		parts = append(parts, "with "+list(c.from))
 	}
 	if len(parts) == 0 {
 		return "no change"
