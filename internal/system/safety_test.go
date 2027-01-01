@@ -500,3 +500,20 @@ func TestVolumeThatCountsTwiceIsAFailure(t *testing.T) {
 	a.Expect("refused", "speaker 50%", InputSink+" gone")
 	a.ExpectDefault("refused", "speaker")
 }
+
+// PipeWire was restarted: players are on the normal output, without filters.
+func TestLostFiltersMuteTheOutput(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("speaker", 50, false)
+	r := a.route("", false)
+	a.Change(func(f *fakeaudio.State) {
+		delete(f.Sinks, InputSink)
+		f.Default = "speaker"
+	})
+	muted, err := r.Close(true, true)
+	a.ok(err)
+	a.Expect("lost", "speaker 50% muted")
+	if names := mutedByUs(r.Dir); muted != "speaker" || len(names) != 1 {
+		t.Errorf("reported %q, ours %v", muted, names)
+	}
+}
