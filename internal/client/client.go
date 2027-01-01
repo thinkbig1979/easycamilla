@@ -1,0 +1,232 @@
+// Package client is what the window and the command line share: the library,
+// and access to the background process.
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"easycamilla/internal/analysis"
+	"easycamilla/internal/atomicfile"
+	"easycamilla/internal/daemon"
+	"easycamilla/internal/download"
+	"easycamilla/internal/importer"
+	"easycamilla/internal/library"
+	"easycamilla/internal/system"
+)
+
+type Client struct {
+	*library.Library
+	Dirs daemon.Dirs
+}
+
+func New() (*Client, error) {
+	dirs, err := daemon.DefaultDirs()
+	if err != nil {
+		return nil, err
+	}
+	lib, err := library.Open(dirs.Profiles())
+	return &Client{lib, dirs}, err
+}
+
+// Status does not start the background process.
+func (c *Client) Status() (daemon.Status, error) {
+	r, err := daemon.Call(c.Dirs, daemon.Request{Op: "status"})
+	if errors.Is(err, daemon.ErrNotRunning) {
+		return daemon.OfflineStatus(c.Dirs), nil
+	}
+	return r.Status, err
+}
+
+// Call starts the background process if needed.
+func (c *Client) Call(q daemon.Request) (daemon.Response, error) {
+	if err := c.ensure(); err != nil {
+		return daemon.Response{}, err
+	}
+	return daemon.Call(c.Dirs, q)
+}
+
+func (c *Client) Remove(id string) error {
+	if err := c.CanRemove(id); err != nil {
+		return err
+	}
+	return c.Library.Remove(id)
+}
+
+// CanRemove refuses the active profile.
+func (c *Client) CanRemove(id string) error {
+	if s, err := c.Status(); err != nil {
+		return err
+	} else if s.Profile != nil && s.Profile.ID == id {
+		return fmt.Errorf("%q is active, apply another profile or turn the filters off first", s.Name)
+	}
+	return nil
+}
+
+// Preview is the result of a check of an export, before it is imported.
+type Preview struct {
+	Name     string
+	Facts    []string
+	Warnings []string
+}
+
+func (c *Client) Check(path string) (Preview, error) {
+	p, err := importer.Load(path)
+	if err != nil {
+		return Preview{}, err
+	}
+	a := analysis.Analyse(p)
+	v := Preview{Name: p.Name, Warnings: p.Warnings}
+	for ch, chain := range p.Channels {
+		var names []string
+		for _, f := range chain {
+			if f.Path != "" {
+				names = append(names, filepath.Base(f.Path))
+			} else {
+				names = append(names, fmt.Sprintf("delay of %g samples", f.Delay))
+			}
+		}
+		side := fmt.Sprintf("Channel %d", ch+1)
+		if len(p.Channels) == 2 {
+			side = []string{"Left", "Right"}[ch]
+		}
+		v.Facts = append(v.Facts, side+": "+strings.Join(names, " + "))
+	}
+	v.Facts = append(v.Facts, fmt.Sprintf("FIR filters for %g kHz, all files are complete", float64(p.Rate)/1000))
+	if a.Trim < -1 {
+		v.Facts = append(v.Facts, fmt.Sprintf("The filters make the sound %.0f dB softer, bypass is matched to that", -a.Trim))
+	}
+	if a.Attenuation < 0 {
+		v.Facts = append(v.Facts, fmt.Sprintf("Lowered by %.1f dB to prevent overload", -a.Attenuation))
+	}
+	if len(p.Channels) != 2 {
+		v.Warnings = append(v.Warnings, "Only stereo can be used for now")
+	}
+	if rate, err := system.GraphRate(); err == nil && rate != p.Rate {
+		v.Warnings = append(v.Warnings, fmt.Sprintf("Your audio system runs at %g kHz. Export at that rate from Cavern to use these filters", float64(rate)/1000))
+	}
+	return v, nil
+}
+
+func (c *Client) Doctor() ([]system.Finding, error) { return daemon.Doctor(c.Dirs) }
+
+// InstallEngine downloads CamillaDSP into our own folder.
+func (c *Client) InstallEngine() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	return download.Engine(ctx, c.Dirs.Data)
+}
+
+func (c *Client) Muted(output string) bool {
+	m, _ := system.Muted(output)
+	return m
+}
+
+const unit = "easycamilla.service"
+
+func (c *Client) unitPath() string {
+	return filepath.Join(filepath.Dir(c.Dirs.Config), "systemd", "user", unit)
+}
+
+// ensure starts the background process if needed.
+func (c *Client) ensure() error {
+	running := func() bool {
+		_, err := daemon.Call(c.Dirs, daemon.Request{Op: "status"})
+		return !errors.Is(err, daemon.ErrNotRunning)
+	}
+	if running() {
+		return nil
+	}
+	logFile := filepath.Join(c.Dirs.State, "daemon.log")
+	if c.Autostart() {
+		if err := ctl("start", unit); err != nil {
+			return err
+		}
+		logFile = "journalctl --user -u " + unit
+	} else {
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		log, err := os.Create(logFile)
+		if err != nil {
+			return err
+		}
+		defer log.Close()
+		cmd := exec.Command(self, "daemon")
+		cmd.Stdout, cmd.Stderr, cmd.Dir = log, log, "/"
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // survives this window or terminal
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }() // no zombie while the window is open
+	}
+	for range 100 {
+		if running() {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("the background process did not start, see: %s", logFile)
+}
+
+func ctl(args ...string) error {
+	if out, err := exec.Command("systemctl", append([]string{"--user"}, args...)...).CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, out)
+	}
+	return nil
+}
+
+// Autostart reports whether the last profile starts at login.
+func (c *Client) Autostart() bool {
+	_, err := os.Stat(c.unitPath())
+	return err == nil
+}
+
+func (c *Client) SetAutostart(on bool) error {
+	if !on {
+		// Without --now: the filters stay on until logout.
+		if err := ctl("disable", unit); err != nil {
+			return err
+		}
+		return errors.Join(os.Remove(c.unitPath()), ctl("daemon-reload"))
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf(`[Unit]
+Description=EasyCamilla room correction
+After=pipewire-pulse.service wireplumber.service
+Wants=pipewire-pulse.service
+
+[Service]
+ExecStart="%s" daemon
+# The daemon moves players first and then stops CamillaDSP itself.
+KillMode=mixed
+Restart=on-failure
+RestartSec=1
+# Only has an effect if the process was killed.
+ExecStopPost="%[1]s" restore
+
+[Install]
+WantedBy=default.target
+`, strings.ReplaceAll(self, "%", "%%"))
+	if err := os.MkdirAll(filepath.Dir(c.unitPath()), 0o755); err != nil {
+		return err
+	}
+	if err := atomicfile.Write(c.unitPath(), []byte(text)); err != nil {
+		return err
+	}
+	if err := errors.Join(ctl("daemon-reload"), ctl("enable", unit)); err != nil {
+		return errors.Join(err, os.Remove(c.unitPath()))
+	}
+	return nil
+}

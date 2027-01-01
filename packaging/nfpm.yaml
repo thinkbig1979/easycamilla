@@ -1,0 +1,42 @@
+# Built by scripts/package.sh, which sets VERSION and ARCH.
+name: easycamilla
+version: ${VERSION}
+arch: ${ARCH}
+platform: linux
+umask: 0o022
+section: sound
+priority: optional
+maintainer: ${MAINTAINER}
+description: |
+  Room correction from Cavern, with CamillaDSP
+  Imports the filters that Cavern QuickEQ exports for CamillaDSP, applies them
+  to the sound of the whole computer, and compares the sound with and without
+  the filters at the same loudness.
+  .
+  EasyCamilla is an independent project. It can download CamillaDSP itself.
+contents:
+  - src: "dist/build/${ARCH}/easycamilla"
+    dst: /usr/bin/easycamilla
+    expand: true
+    file_info: {mode: 0755}
+  - {src: packaging/easycamilla.desktop, dst: /usr/share/applications/easycamilla.desktop}
+  - {src: packaging/easycamilla.svg, dst: /usr/share/icons/hicolor/scalable/apps/easycamilla.svg}
+  - {src: packaging/icons/16.png, dst: /usr/share/icons/hicolor/16x16/apps/easycamilla.png}
+  - {src: packaging/icons/24.png, dst: /usr/share/icons/hicolor/24x24/apps/easycamilla.png}
+  - {src: packaging/icons/32.png, dst: /usr/share/icons/hicolor/32x32/apps/easycamilla.png}
+  - {src: packaging/icons/48.png, dst: /usr/share/icons/hicolor/48x48/apps/easycamilla.png}
+  - {src: packaging/icons/64.png, dst: /usr/share/icons/hicolor/64x64/apps/easycamilla.png}
+  - {src: packaging/icons/128.png, dst: /usr/share/icons/hicolor/128x128/apps/easycamilla.png}
+  - {src: packaging/icons/256.png, dst: /usr/share/icons/hicolor/256x256/apps/easycamilla.png}
+  - {src: dist/build/THIRD_PARTY_LICENSES.txt, dst: /usr/share/doc/easycamilla/THIRD_PARTY_LICENSES.txt}
+overrides:
+  deb:
+    depends: [libc6, pipewire, pipewire-bin, pipewire-pulse, wireplumber, pulseaudio-utils]
+    recommends: [libvulkan1, mesa-vulkan-drivers, libxkbcommon0, xdg-desktop-portal]
+  rpm:
+    depends: [glibc, pipewire, pipewire-utils, pipewire-pulseaudio, wireplumber, pulseaudio-utils]
+    recommends: [vulkan-loader, mesa-vulkan-drivers, libxkbcommon, xdg-desktop-portal]
+  archlinux:
+    depends: [glibc, pipewire, pipewire-pulse, wireplumber, libpulse, vulkan-icd-loader, libxkbcommon]
+archlinux:
+  packager: ${MAINTAINER}

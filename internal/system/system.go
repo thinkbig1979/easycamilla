@@ -1,0 +1,612 @@
+// Package system sets up the PipeWire route and puts the original back:
+// player -> virtual sink -> CamillaDSP -> output device.
+package system
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"easycamilla/internal/atomicfile"
+	"easycamilla/internal/generator"
+)
+
+const mutedFile = "muted-output"
+
+const InputSink = "easycamilla_input"
+
+var ports = []string{"FL", "FR"}
+
+func run(name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 500 * time.Millisecond
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANGUAGE=") // we read the English output
+	out, err := cmd.CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if err != nil {
+		return s, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, s)
+	}
+	return s, nil
+}
+
+func DefaultSink() (string, error) { return run("pactl", "get-default-sink") }
+
+type sink struct {
+	hardware  bool
+	connected bool // false only if the device reports that nothing is plugged in
+}
+
+// sinks lists the output devices by name.
+func sinks() (map[string]sink, error) {
+	out, err := run("pactl", "--format=json", "list", "sinks")
+	if err != nil {
+		return nil, err
+	}
+	var list []struct {
+		Name       string   `json:"name"`
+		Flags      []string `json:"flags"`
+		ActivePort string   `json:"active_port"`
+		Ports      []struct {
+			Name         string `json:"name"`
+			Availability string `json:"availability"`
+		} `json:"ports"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return nil, fmt.Errorf("cannot read the list of outputs: %w", err)
+	}
+	m := map[string]sink{}
+	for _, s := range list {
+		info := sink{hardware: slices.Contains(s.Flags, "HARDWARE"), connected: true}
+		for _, p := range s.Ports {
+			if p.Name == s.ActivePort && p.Availability == "not available" {
+				info.connected = false
+			}
+		}
+		m[s.Name] = info
+	}
+	return m, nil
+}
+
+// fallbacks lists outputs to use when the original one is gone, best first.
+func fallbacks(all map[string]sink) []string {
+	var names []string
+	for name := range all {
+		if name != InputSink {
+			names = append(names, name)
+		}
+	}
+	rank := func(n string) int {
+		switch s := all[n]; {
+		case s.hardware && s.connected:
+			return 0
+		case s.hardware:
+			return 1
+		}
+		return 2
+	}
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(rank(a)-rank(b), cmp.Compare(a, b)) })
+	return names
+}
+
+// Muted reports whether a sink is muted.
+func Muted(sink string) (bool, error) {
+	out, err := run("pactl", "get-sink-mute", sink)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case strings.HasSuffix(out, "yes"):
+		return true, nil
+	case strings.HasSuffix(out, "no"):
+		return false, nil
+	}
+	return false, fmt.Errorf("cannot read the mute of %s: %s", sink, out)
+}
+
+var rateLine = regexp.MustCompile(`key:'clock\.(rate|force-rate)' value:'(\d+)'`)
+
+// GraphRate is the sample rate PipeWire runs at.
+func GraphRate() (int, error) {
+	out, err := run("pw-metadata", "-n", "settings", "0")
+	if err != nil {
+		return 0, err
+	}
+	rate := 0
+	for _, m := range rateLine.FindAllStringSubmatch(out, -1) {
+		if v, _ := strconv.Atoi(m[2]); v != 0 && (rate == 0 || m[1] == "force-rate") {
+			rate = v
+		}
+	}
+	if rate == 0 {
+		return 0, errors.New("cannot read the PipeWire sample rate")
+	}
+	return rate, nil
+}
+
+// Route is the saved state needed to undo the routing, also after a crash.
+type Route struct {
+	Previous string `json:"previous_default_sink"`
+	Output   string `json:"output"`
+	Dir      string `json:"-"` // for files of this run, overwritten by the next
+	lock     *os.File
+	synced   level
+}
+
+// StateDir holds what is needed to recover, it survives a reboot.
+func StateDir() (string, error) {
+	dir := os.Getenv("XDG_STATE_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".local", "state")
+	}
+	dir = filepath.Join(dir, "easycamilla")
+	return dir, os.MkdirAll(dir, 0o755)
+}
+
+func lock(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("easycamilla is already running")
+	}
+	return f, nil
+}
+
+// Restore undoes what an interrupted run left behind. The output ends up muted
+// if players had to be moved.
+func Restore() (string, error) {
+	dir, err := StateDir()
+	if err != nil {
+		return "", err
+	}
+	f, err := lock(dir)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return undo(dir, true, false)
+}
+
+var volumeValue = regexp.MustCompile(`: (\d+) /`)
+
+// volumes returns the volume per channel, 65536 is 100%.
+func volumes(sink string) ([]int, error) {
+	out, err := run("pactl", "get-sink-volume", sink)
+	if err != nil {
+		return nil, err
+	}
+	var v []int
+	for _, m := range volumeValue.FindAllStringSubmatch(out, -1) {
+		n, _ := strconv.Atoi(m[1])
+		v = append(v, n)
+	}
+	if len(v) == 0 {
+		return nil, fmt.Errorf("cannot read the volume of %s: %s", sink, out)
+	}
+	return v, nil
+}
+
+// eventually polls for a change to take effect.
+func eventually(ok func() bool) bool {
+	for range 10 {
+		if ok() {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}
+
+// level is the volume per channel, 65536 is 100%, and the mute of a sink.
+type level struct {
+	volume []int
+	mute   bool
+}
+
+func (a level) equal(b level) bool { return a.mute == b.mute && slices.Equal(a.volume, b.volume) }
+
+func readLevel(sink string) (l level, err error) {
+	if l.volume, err = volumes(sink); err == nil {
+		l.mute, err = Muted(sink)
+	}
+	return l, err
+}
+
+// setLevel sets the volume and mute of a sink, and checks the result.
+func setLevel(sink string, l level) error {
+	return awake(sink, func() error {
+		// Mute first, unmute last, so that nothing is heard at the wrong volume.
+		if l.mute {
+			if err := setMute(sink, true); err != nil {
+				return err
+			}
+		}
+		args := []string{"set-sink-volume", sink}
+		for _, v := range l.volume {
+			args = append(args, strconv.Itoa(v))
+		}
+		if _, err := run("pactl", args...); err != nil {
+			return err
+		}
+		if !eventually(func() bool {
+			now, err := volumes(sink)
+			// A device may round the volume.
+			return err == nil && slices.EqualFunc(now, l.volume, func(a, b int) bool { return a-b <= 700 && b-a <= 700 })
+		}) {
+			return fmt.Errorf("the volume of %s could not be set", sink)
+		}
+		if !l.mute {
+			return setMute(sink, false)
+		}
+		return nil
+	})
+}
+
+func setMute(sink string, mute bool) error {
+	value := map[bool]string{true: "1", false: "0"}[mute]
+	if _, err := run("pactl", "set-sink-mute", sink, value); err != nil {
+		return err
+	}
+	if !eventually(func() bool { m, err := Muted(sink); return err == nil && m == mute }) {
+		return fmt.Errorf("the mute of %s could not be changed", sink)
+	}
+	return nil
+}
+
+// awake runs f while the sink is awake. PipeWire ignores changes of volume
+// and mute on a sleeping sink, without an error. Playing silence wakes it.
+func awake(sink string, f func() error) error {
+	state := func() string {
+		out, _ := run("pactl", "list", "short", "sinks")
+		for line := range strings.Lines(out) {
+			if w := strings.Fields(line); len(w) > 2 && w[1] == sink {
+				return w[len(w)-1]
+			}
+		}
+		return ""
+	}
+	if state() == "SUSPENDED" {
+		cmd := exec.Command("pacat", "--playback", "--device="+sink, "--latency-msec=50", "/dev/zero")
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+		eventually(func() bool { return state() == "RUNNING" })
+	}
+	return f()
+}
+
+// SyncVolume keeps the volume and mute of the virtual sink and the output the
+// same. The volume keys act on the virtual sink, which does not change the
+// sound itself. So the volume of the user is always on the device, and it
+// stays there whatever happens to us.
+func (r *Route) SyncVolume() error {
+	virtual, err := readLevel(InputSink)
+	if err != nil {
+		return err
+	}
+	device, err := readLevel(r.Output)
+	if err != nil {
+		return err
+	}
+	if virtual.equal(device) {
+		r.synced = device
+		return nil
+	}
+	// The one that changed since the last time is what the user set.
+	if r.synced.volume != nil && !virtual.equal(r.synced) {
+		err = setLevel(r.Output, virtual)
+		r.synced = virtual
+	} else {
+		err = setLevel(InputSink, device)
+		r.synced = device
+	}
+	return err
+}
+
+// safeMute mutes an output before players reach it. If the user had not muted
+// it, Unmute may undo it.
+func safeMute(dir, name string) error {
+	before, err := Muted(name)
+	if err != nil {
+		return err
+	}
+	if before {
+		return nil
+	}
+	if err := awake(name, func() error { return setMute(name, true) }); err != nil {
+		return err
+	}
+	return atomicfile.Write(filepath.Join(dir, mutedFile), []byte(name))
+}
+
+// mutedByUs returns the output that safeMute muted. Once it is seen unmuted,
+// the user has decided, and a later mute is theirs.
+func mutedByUs(dir string) string {
+	file := filepath.Join(dir, mutedFile)
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	if m, err := Muted(string(b)); err == nil && !m {
+		_ = os.Remove(file)
+		return ""
+	}
+	return string(b)
+}
+
+// CheckMuted forgets our mute if the user has unmuted the output. Call it
+// regularly while the filters are off.
+func CheckMuted() {
+	if dir, err := StateDir(); err == nil {
+		mutedByUs(dir)
+	}
+}
+
+// undo moves players back and removes the virtual sink. With mute, the output
+// is muted first, because sound without the filters can be much louder; if
+// that fails, players stay on the silent virtual sink. live means that we
+// lost the virtual sink while it was in use. It returns the output that
+// players now use, if that is muted.
+func undo(dir string, mute, live bool) (muted string, err error) {
+	file := filepath.Join(dir, "route.json")
+	var r Route
+	if b, err := os.ReadFile(file); err == nil {
+		_ = json.Unmarshal(b, &r) // damaged: Previous stays empty, handled below
+	}
+	all, err := sinks()
+	if err != nil {
+		return "", err
+	}
+	now, err := DefaultSink()
+	if err != nil {
+		return "", err
+	}
+	_, exists := all[InputSink]
+	switch {
+	case exists && now == InputSink: // else respect the choice of the user
+		try := []string{r.Previous}
+		if _, ok := all[r.Previous]; !ok {
+			// Unplugged, or unknown. Choose an output and mute it, or PipeWire
+			// picks one at any volume.
+			try, mute = fallbacks(all), true
+		}
+		err := errors.New("no output device found")
+		for _, name := range try {
+			if err = nil; mute {
+				err = safeMute(dir, name)
+			}
+			if err == nil {
+				now = name
+				break
+			}
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := run("pactl", "set-default-sink", now); err != nil {
+			return "", err
+		}
+	case !exists && live:
+		// PipeWire has already moved the players.
+		if err := safeMute(dir, now); err != nil {
+			return "", err
+		}
+	}
+	if m, err := Muted(now); err == nil && m {
+		muted = now
+	}
+	out, err := run("pactl", "list", "short", "modules")
+	if err != nil {
+		return muted, err
+	}
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, "sink_name="+InputSink+" ") {
+			if _, err := run("pactl", "unload-module", strings.Fields(line)[0]); err != nil {
+				return muted, err
+			}
+		}
+	}
+	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+		return muted, err
+	}
+	return muted, nil
+}
+
+// Prepare creates the virtual sink. Players are not moved until Activate.
+func Prepare(output string, rate int, allowVirtual bool) (*Route, error) {
+	dir, err := StateDir()
+	if err != nil {
+		return nil, err
+	}
+	f, err := lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*Route, error) { f.Close(); return nil, err }
+	all, err := sinks()
+	if err != nil {
+		return fail(err)
+	}
+	if _, stale := all[InputSink]; stale {
+		// The previous run was killed. Players are on its silent sink.
+		if _, err := undo(dir, true, false); err != nil {
+			return fail(err)
+		}
+	}
+	r := &Route{Output: output, Dir: dir, lock: f}
+	if r.Previous, err = DefaultSink(); err != nil {
+		return fail(err)
+	}
+	if r.Output == "" {
+		r.Output = r.Previous
+	}
+	out, ok := all[r.Output]
+	if !ok {
+		return fail(fmt.Errorf("output %q: %w", r.Output, ErrNoOutput))
+	}
+	if !out.hardware && !allowVirtual {
+		return fail(fmt.Errorf("output %q is not a real device. It may send the sound back and cause feedback; choose another output", r.Output))
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return fail(err)
+	}
+	if err := atomicfile.Write(filepath.Join(dir, "route.json"), b); err != nil {
+		return fail(err)
+	}
+	// Without monitor.channel-volumes, its volume does not change the sound:
+	// SyncVolume applies it to the device.
+	if _, err := run("pactl", "load-module", "module-null-sink", "sink_name="+InputSink,
+		fmt.Sprintf("rate=%d", rate), "channels=2", "channel_map=front-left,front-right",
+		`sink_properties=device.description="EasyCamilla"`); err != nil {
+		_, e := r.Close(true, false)
+		return nil, errors.Join(err, e)
+	}
+	return r, nil
+}
+
+func (r *Route) wanted() [][2]string {
+	var w [][2]string
+	for _, p := range ports {
+		w = append(w, [2]string{InputSink + ":monitor_" + p, generator.CaptureNode + ":input_" + p})
+	}
+	for _, p := range ports {
+		w = append(w, [2]string{generator.PlaybackNode + ":output_" + p, r.Output + ":playback_" + p})
+	}
+	return w
+}
+
+// Connect links the engine, and waits for its ports to appear. The output is
+// linked later than the input by the given buffer time: CamillaDSP's PipeWire
+// backend starts with an empty playback buffer, so without this head start one
+// late block is an audible gap.
+func (r *Route) Connect(buffer time.Duration) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for i, l := range r.wanted() {
+		if i == len(ports) {
+			time.Sleep(buffer)
+		}
+		for {
+			out, err := run("pw-link", l[0], l[1])
+			if err == nil || strings.Contains(out, "File exists") {
+				break
+			}
+			if time.Now().After(deadline) {
+				return err
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	return r.Check()
+}
+
+// Check confirms that the engine has exactly the intended connections. Extra
+// ones could mean feedback, or another effect in the signal path.
+func (r *Route) Check() error {
+	out, err := run("pw-link", "-l")
+	if err != nil {
+		return err
+	}
+	return checkLinks(out, r.wanted())
+}
+
+func checkLinks(out string, wanted [][2]string) error {
+	found := map[[2]string]bool{}
+	port := ""
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		if to, ok := strings.CutPrefix(line, "|-> "); ok {
+			found[[2]string{port, to}] = true
+		} else if from, ok := strings.CutPrefix(line, "|<- "); ok {
+			found[[2]string{from, port}] = true
+		} else {
+			port = line
+		}
+	}
+	for _, w := range wanted {
+		if !found[w] {
+			return fmt.Errorf("connection missing: %s -> %s", w[0], w[1])
+		}
+		delete(found, w)
+	}
+	for l := range found {
+		// Recorders, such as level meters, may listen to the engine's output.
+		if strings.HasPrefix(l[1], generator.CaptureNode+":") ||
+			strings.HasPrefix(l[0], generator.PlaybackNode+":") && strings.Contains(l[1], ":playback_") {
+			return fmt.Errorf("unexpected connection: %s -> %s", l[0], l[1])
+		}
+	}
+	return nil
+}
+
+// ErrNoOutput means that the output device is not connected.
+var ErrNoOutput = errors.New("the output is not connected")
+
+// Lost reports whether the virtual sink is gone, as after a restart of
+// PipeWire. Players are then on a real output, without the filters.
+func (r *Route) Lost() (bool, error) {
+	all, err := sinks()
+	_, ok := all[InputSink]
+	return err == nil && !ok, err
+}
+
+// OutputPresent reports whether the output device exists.
+func (r *Route) OutputPresent() (bool, error) {
+	all, err := sinks()
+	_, ok := all[r.Output]
+	return ok, err
+}
+
+// Activate sends players to the virtual sink, at the volume they had. An
+// output that we muted for safety is unmuted again; a mute of the user stays.
+func (r *Route) Activate() error {
+	device, err := readLevel(r.Output)
+	if err != nil {
+		return err
+	}
+	ours := mutedByUs(r.Dir)
+	if ours == r.Output {
+		device.mute = false
+	}
+	if err := setLevel(InputSink, device); err != nil {
+		return err
+	}
+	if _, err := run("pactl", "set-default-sink", InputSink); err != nil {
+		return err
+	}
+	// From here on, nobody plays directly to the output that was muted.
+	if ours != "" {
+		if err := awake(ours, func() error { return setMute(ours, false) }); err == nil {
+			_ = os.Remove(filepath.Join(r.Dir, mutedFile))
+		}
+	}
+	r.synced = device
+	return nil
+}
+
+// Close restores the original route. With mute, or if the original output is
+// gone, it is muted. It returns the output that players now use, if muted.
+func (r *Route) Close(mute, live bool) (string, error) {
+	defer r.lock.Close()
+	return undo(r.Dir, mute, live)
+}

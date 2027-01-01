@@ -1,0 +1,523 @@
+// easycamilla applies Cavern room correction with CamillaDSP, and switches it
+// on and off while you listen.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"easycamilla/internal/analysis"
+	"easycamilla/internal/client"
+	"easycamilla/internal/daemon"
+	"easycamilla/internal/download"
+	"easycamilla/internal/engine"
+	"easycamilla/internal/importer"
+	"easycamilla/internal/library"
+	"easycamilla/internal/session"
+	"easycamilla/internal/system"
+	"easycamilla/internal/ui"
+)
+
+const usage = `Usage: easycamilla             open the window
+       easycamilla <command>
+
+Listen
+  listen                       switch the filters with the space bar
+  on | bypass | toggle         switch from a script or a shortcut
+  status                       show what is active
+  off                          stop, and restore the normal sound
+
+Profiles
+  check <export>               check a Cavern export, change nothing
+  import <export> [name]       copy an export to the library
+  list                         show the library
+  apply <profile>              use a profile, also after a restart
+  start                        turn the last profile on again
+  undo                         go back to the previous profile
+  reimport <profile> <export>  add a new version of a profile
+  use <profile> <version>      make another version current
+  rename <profile> <name>
+  remove <profile>
+
+Settings
+  doctor                       check what this computer needs for the filters
+  install-engine               download the tested version of CamillaDSP
+  match on|off                 match the loudness of bypass
+  offset <dB>                  adjust the bypass level, -6 to 6
+  output <name>                output device, see: pactl list short sinks
+  service install|remove       start at login
+  restore                      restore the sound after a crash
+  version
+
+-y before the command answers yes to questions about louder sound.
+<export> is the .yml file from Cavern, or its folder.
+`
+
+// version is set by scripts/package.sh.
+var version = "development"
+
+var (
+	app *client.Client
+	yes bool
+)
+
+func main() {
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	flag.BoolVar(&yes, "y", false, "")
+	flag.Parse()
+	if err := run(flag.Args()); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) (err error) {
+	if app, err = client.New(); err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		if os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
+			return ui.Run(app)
+		}
+		flag.Usage()
+		os.Exit(2)
+	}
+	cmd, args := args[0], args[1:]
+	arity := map[string][2]int{"listen": {}, "on": {}, "bypass": {}, "toggle": {}, "status": {}, "off": {}, "check": {1, 1},
+		"import": {1, 2}, "list": {}, "apply": {1, 1}, "undo": {}, "start": {}, "reimport": {2, 2}, "use": {2, 2}, "rename": {2, 2},
+		"remove": {1, 1}, "match": {1, 1}, "offset": {1, 1}, "output": {1, 1}, "service": {1, 1}, "restore": {}, "daemon": {}, "doctor": {}, "install-engine": {}, "version": {}, "help": {}}
+	if n, ok := arity[cmd]; !ok || len(args) < n[0] || len(args) > n[1] {
+		flag.Usage()
+		os.Exit(2)
+	}
+	entry := func() (library.Entry, error) { return app.Find(args[0]) }
+	switch cmd {
+	case "daemon":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
+		defer stop()
+		return daemon.Run(ctx, app.Dirs)
+	case "version":
+		fmt.Println("EasyCamilla " + version)
+	case "help":
+		fmt.Print(usage)
+	case "doctor":
+		return doctor()
+	case "restore":
+		muted, err := system.Restore()
+		if err == nil {
+			fmt.Println("The normal sound is restored.")
+			mutedNote(muted)
+		}
+		return err
+	case "check":
+		p, err := importer.Load(args[0])
+		if err != nil {
+			return err
+		}
+		report(p)
+	case "import":
+		name := ""
+		if len(args) == 2 {
+			name = args[1]
+		}
+		e, err := app.Import(args[0], name)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Imported %q. To use it: easycamilla apply %s\n", e.Name, e.ID)
+	case "list":
+		list, err := app.List()
+		active := daemon.Ref{}
+		if r, err := daemon.Call(app.Dirs, daemon.Request{Op: "status"}); err == nil && r.Status.Profile != nil {
+			active = *r.Status.Profile
+		}
+		for _, e := range list {
+			v := e.Versions[len(e.Versions)-1]
+			for _, x := range e.Versions {
+				if x.Number == e.Current {
+					v = x
+				}
+			}
+			mark := " "
+			if e.ID == active.ID {
+				mark = "*"
+			}
+			fmt.Printf("%s %-24s %-28s version %d of %d, %d Hz, imported %s\n", mark, e.ID, e.Name, e.Current, len(e.Versions), v.Rate, v.Imported.Format("2006-01-02 15:04"))
+		}
+		if len(list) == 0 && err == nil {
+			fmt.Println("The library is empty. Add an export: easycamilla import <export>")
+		}
+		return err
+	case "apply":
+		e, err := entry()
+		if err != nil {
+			return err
+		}
+		r, err := ask(daemon.Request{Op: "apply", Profile: daemon.Ref{ID: e.ID}})
+		if err == nil {
+			show(r.Status)
+		}
+		return err
+	case "undo", "start":
+		r, err := ask(daemon.Request{Op: cmd})
+		if err == nil {
+			show(r.Status)
+		}
+		return err
+	case "reimport":
+		e, err := entry()
+		if err != nil {
+			return err
+		}
+		if e, err = app.Reimport(e.ID, args[1]); err != nil {
+			return err
+		}
+		fmt.Printf("%q now has version %d. To use it: easycamilla apply %s\n", e.Name, e.Current, e.ID)
+	case "use":
+		e, err := entry()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(args[1])
+		if err != nil {
+			return fmt.Errorf("%q is not a version number", args[1])
+		}
+		if e, err = app.Use(e.ID, n); err != nil {
+			return err
+		}
+		fmt.Printf("%q is set to version %d. To use it: easycamilla apply %s\n", e.Name, e.Current, e.ID)
+	case "rename":
+		e, err := entry()
+		if err != nil {
+			return err
+		}
+		return app.Rename(e.ID, args[1])
+	case "remove":
+		e, err := entry()
+		if err != nil {
+			return err
+		}
+		if err := app.CanRemove(e.ID); err != nil {
+			return err
+		}
+		if !confirm(fmt.Sprintf("Remove %q with %d version(s) from the library? Your original export stays.", e.Name, len(e.Versions))) {
+			return errors.New("cancelled")
+		}
+		return app.Remove(e.ID)
+	case "on", "bypass", "toggle":
+		path := map[string]engine.Path{"on": engine.Filtered, "bypass": engine.Bypassed}[cmd]
+		r, err := daemon.Call(app.Dirs, daemon.Request{Op: "switch", Path: path})
+		if err == nil {
+			fmt.Println(r.Status.Path)
+		}
+		return err
+	case "status":
+		s, err := app.Status()
+		if err != nil {
+			return err
+		}
+		show(s)
+	case "off":
+		r, err := ask(daemon.Request{Op: "off"})
+		if err == nil {
+			fmt.Println("The filters are off.")
+			mutedNote(r.Muted)
+		}
+		return err
+	case "match":
+		off := args[0] == "off"
+		if !off && args[0] != "on" {
+			return errors.New("use: match on, or match off")
+		}
+		return set(daemon.Request{NoMatch: &off})
+	case "offset":
+		v, err := strconv.ParseFloat(args[0], 64)
+		if err != nil {
+			return fmt.Errorf("%q is not a number", args[0])
+		}
+		return set(daemon.Request{Offset: &v})
+	case "output":
+		return set(daemon.Request{Output: &args[0]})
+	case "service":
+		if args[0] != "install" && args[0] != "remove" {
+			return errors.New("use: service install, or service remove")
+		}
+		if err := app.SetAutostart(args[0] == "install"); err != nil {
+			return err
+		}
+		fmt.Println("Start at login:", args[0] == "install")
+	case "install-engine":
+		fmt.Println("Downloading CamillaDSP " + download.Version + " from its official page...")
+		if err := app.InstallEngine(); err != nil {
+			return err
+		}
+		fmt.Println("Installed. Next: easycamilla doctor")
+	case "listen":
+		return listen()
+	}
+	return nil
+}
+
+func doctor() error {
+	list, err := app.Doctor()
+	missing := 0
+	for _, f := range list {
+		mark := "ok     "
+		if !f.OK && f.Optional {
+			mark = "no     "
+		} else if !f.OK {
+			mark = "MISSING"
+			missing++
+		}
+		fmt.Print(mark, "  ", f.What)
+		if f.Detail != "" {
+			fmt.Print(": ", f.Detail)
+		}
+		fmt.Println()
+		if !f.OK {
+			fmt.Println("         ->", f.Fix)
+		}
+	}
+	if err == nil && missing > 0 {
+		return fmt.Errorf("%d thing(s) to fix, then run: easycamilla doctor", missing)
+	} else if err == nil {
+		fmt.Println("\nThis computer is ready. Next: easycamilla import <export>")
+	}
+	return err
+}
+
+func set(q daemon.Request) error {
+	q.Op = "set"
+	r, err := ask(q)
+	if err == nil {
+		show(r.Status)
+	}
+	return err
+}
+
+// ask sends a request, and puts its question to the user.
+func ask(q daemon.Request) (daemon.Response, error) {
+	r, err := app.Call(q)
+	if err != nil || r.Confirm == "" {
+		return r, err
+	}
+	if !confirm(r.Confirm + " Turn the volume down first. Continue?") {
+		return r, errors.New("cancelled")
+	}
+	q.Louder = true
+	return app.Call(q)
+}
+
+func confirm(question string) bool {
+	if yes {
+		return true
+	}
+	fmt.Print(question, " [y/N] ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.EqualFold(strings.TrimSpace(line), "y")
+}
+
+func mutedNote(sink string) {
+	if sink != "" {
+		fmt.Printf("%s is MUTED. Sound without the filters can be much louder:\nturn the volume down, then unmute it.\n", sink)
+	}
+}
+
+func report(p *importer.Profile) {
+	a := analysis.Analyse(p)
+	fmt.Printf("%s: %d channels, %d Hz\n", p.Name, len(p.Channels), p.Rate)
+	for ch, chain := range p.Channels {
+		var names []string
+		for _, f := range chain {
+			names = append(names, f.Name)
+		}
+		fmt.Printf("  channel %d: %s, highest gain %.1f dB, loudness %.1f dB\n", ch, strings.Join(names, " + "), a.PeakGain[ch], a.Loudness[ch])
+	}
+	fmt.Printf("  bypass level: %.1f dB\n", a.Trim)
+	if a.Attenuation < 0 {
+		fmt.Printf("  both paths lowered by %.1f dB to prevent overload\n", -a.Attenuation)
+	}
+	for _, w := range p.Warnings {
+		fmt.Println("  warning:", w)
+	}
+}
+
+func show(s daemon.Status) {
+	if s.State == session.Stopped {
+		fmt.Println("The filters are off.")
+	} else {
+		fmt.Println(line(s))
+		fmt.Printf("Profile: %s (version %d)\nOutput: %s\nBypass level: %.1f dB", s.Name, s.Profile.Version, s.Output, s.BypassGain)
+		if s.NoMatch {
+			fmt.Print(", loudness is NOT matched")
+		}
+		fmt.Println()
+		if m, _ := system.Muted(s.Output); m {
+			fmt.Println("NOTE:", advice(s))
+		}
+	}
+	if s.Problem != "" {
+		fmt.Println("Last problem:", s.Problem)
+	}
+	if s.State == session.Stopped {
+		fmt.Println("\nNext: easycamilla start, or easycamilla list and easycamilla apply <profile>")
+	} else {
+		fmt.Println("\nNext: easycamilla listen   switch with the space bar\n      easycamilla off      turn the filters off")
+	}
+}
+
+// advice tells what to do in a situation that needs the user.
+func advice(s daemon.Status) string {
+	switch {
+	case s.State == session.Waiting:
+		return "Connect the output again and the sound continues."
+	case s.State == session.Running && !s.InUse:
+		return "Choose EasyCamilla as the output in the sound settings."
+	}
+	if muted, _ := system.Muted(s.Output); muted && s.State == session.Running {
+		return "The output is muted: turn its volume down, then unmute it in the sound settings."
+	}
+	return ""
+}
+
+func line(s daemon.Status) string {
+	switch {
+	case s.State == session.Stopped:
+		return "The filters are off."
+	case s.State != session.Running:
+		return "Silent, " + string(s.State)
+	case !s.InUse:
+		return "NOT IN USE: another output is selected in the sound settings"
+	case s.Path == "":
+		return "Unknown"
+	}
+	return fmt.Sprintf("%-10s  clipped samples: %d  dropouts: %d", s.Path, s.Clipped, s.Dropouts)
+}
+
+func listen() error {
+	r, err := daemon.Call(app.Dirs, daemon.Request{Op: "status"})
+	if err != nil {
+		return fmt.Errorf("%w, start with: easycamilla apply <profile>", err)
+	}
+	if r.Status.State == session.Stopped {
+		return errors.New("the filters are off, start with: easycamilla apply <profile>")
+	}
+	fd := int(os.Stdin.Fd())
+	if term.IsTerminal(fd) {
+		old, err := term.MakeRaw(fd)
+		if err != nil {
+			return err
+		}
+		defer term.Restore(fd, old)
+	}
+	width := func() int {
+		if w, _, err := term.GetSize(fd); err == nil && w > 0 {
+			return w
+		}
+		return 80
+	}
+	drawn := 0
+	draw := func(lines ...string) {
+		if drawn > 1 {
+			fmt.Printf("\x1b[%dA", drawn-1)
+		}
+		w := width()
+		for i, l := range lines {
+			if r := []rune(l); len(r) >= w {
+				l = string(r[:w-1]) // a wrapped line would break the redraw
+			}
+			if i > 0 {
+				fmt.Print("\r\n")
+			}
+			fmt.Print("\r\x1b[K", l)
+		}
+		drawn = len(lines)
+	}
+	defer fmt.Print("\r\n")
+	keys := make(chan byte)
+	go func() {
+		defer close(keys)
+		for b := make([]byte, 1); ; {
+			if n, err := os.Stdin.Read(b); err != nil {
+				return
+			} else if n == 1 {
+				keys <- b[0]
+			}
+		}
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	note, question := advice(r.Status), false
+	for {
+		s := r.Status
+		hints := "Space switch   f filters on   b bypass   o turn off   q close, filters stay on"
+		if s.State == session.Waiting {
+			hints = "o turn off   q close, keeps waiting"
+		}
+		if question {
+			hints = "Press o again to turn off, any other key to cancel"
+		}
+		draw(s.Name, "  "+line(s), "  "+note, hints)
+		if s.State == session.Stopped {
+			return errors.New(s.Problem + "\nIf there is no sound, turn the volume down and unmute your output.")
+		}
+		q := daemon.Request{Op: "status"}
+		select {
+		case k, ok := <-keys:
+			if !ok || k == 3 || k == 4 || k == 'q' && !question {
+				return nil
+			}
+			asked := question
+			if question = false; asked && k != 'o' {
+				note = advice(s)
+				continue
+			}
+			switch k {
+			case ' ':
+				q.Op = "switch"
+			case 'f':
+				q.Op, q.Path = "switch", engine.Filtered
+			case 'b':
+				q.Op, q.Path = "switch", engine.Bypassed
+			case 'o':
+				q.Op, q.Louder = "off", asked
+			default:
+				continue
+			}
+		case <-tick.C:
+		}
+		next, err := daemon.Call(app.Dirs, q)
+		if err != nil && q.Op == "status" {
+			return err
+		}
+		if next.Status.State != "" {
+			r = next
+		}
+		switch {
+		case question:
+		case next.Confirm != "":
+			note, question = next.Confirm+" Turn the volume down first.", true
+		case err != nil:
+			note = err.Error()
+		case q.Op == "off":
+			draw("", "", "", "The filters are off. Start again with: easycamilla start")
+			if next.Muted != "" {
+				fmt.Print("\r\n", next.Muted, " is MUTED. Turn the volume down, then unmute it.")
+			}
+			return nil
+		default:
+			note = advice(r.Status)
+		}
+	}
+}

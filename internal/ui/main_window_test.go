@@ -1,0 +1,116 @@
+package ui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bankai-tensei/gowaku"
+	"github.com/bankai-tensei/gowaku/gowakutest"
+	"github.com/bankai-tensei/gowaku/input"
+
+	"easycamilla/internal/daemon"
+	"easycamilla/internal/engine"
+	"easycamilla/internal/library"
+	"easycamilla/internal/session"
+)
+
+func sample(path engine.Path) State {
+	now := time.Date(2027, 1, 1, 15, 0, 0, 0, time.Local)
+	return State{Now: now,
+		Status: daemon.Status{Status: session.Status{State: session.Running, Path: path, InUse: true, Output: "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink"},
+			Profile: &daemon.Ref{ID: "laptop-desk", Version: 1}, Name: "Laptop desk", BypassGain: -10.2, Louder: 10.2},
+		Library: []library.Entry{
+			{ID: "laptop-desk", Name: "Laptop desk", Current: 1, Versions: []library.Version{{Number: 1, Rate: 48000, Channels: 2, Imported: now.Add(-3*time.Hour - 43*time.Minute)}}},
+			{ID: "example", Name: "Example: second profile", Current: 2, Versions: []library.Version{{Number: 1}, {Number: 2, Rate: 48000, Channels: 2, Imported: now.AddDate(0, 0, -3)}}},
+		}}
+}
+
+// actions records what the window asks for.
+func actions(got *[]string) Actions {
+	add := func(s string) { *got = append(*got, s) }
+	return Actions{
+		Switch: func(p engine.Path) { add("switch:" + string(p)) }, Match: func(bool) { add("match") }, Apply: func(id string) { add("apply:" + id) },
+		More: func(gowaku.BuildContext, string) { add("more") }, Start: func() { add("start") }, Setup: func() { add("setup") }, Import: func([]string) { add("import") }, Off: func() { add("off") }, Undo: func() { add("undo") }, Close: func() { add("close") },
+	}
+}
+
+func shot(tt *gowakutest.Tester, name string) {
+	if dir := os.Getenv("SCREENSHOTS"); dir != "" {
+		tt.SaveScreenshot(filepath.Join(dir, name+".png"))
+	}
+}
+
+func TestEverySituationSaysWhatToDo(t *testing.T) {
+	change := func(f func(*State)) State { s := sample(engine.Filtered); f(&s); return s }
+	for name, c := range map[string]struct {
+		s    State
+		dark bool
+		want []string // must be on screen
+		not  string
+	}{
+		"on":            {sample(engine.Filtered), false, []string{"Space", "Ctrl+O", "Close, filters stay on", "All keys (F1)", "Turn off"}, ""},
+		"bypassed-dark": {sample(engine.Bypassed), true, []string{"Space"}, ""},
+		"first-start":   {State{Loaded: true}, false, []string{"Drop a Cavern export here", "Close"}, "Space"},
+		"muted":         {change(func(s *State) { s.Muted = true }), false, []string{"Speaker is muted"}, ""},
+		"not-in-use":    {change(func(s *State) { s.Status.InUse = false }), false, []string{"You are not hearing the filters"}, ""},
+		"unplugged":     {change(func(s *State) { s.Status.State = session.Waiting; s.Status.Path = "" }), false, []string{"Speaker is not connected", "Turn off"}, "Space"},
+		"stopped": {change(func(s *State) {
+			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Problem: "CamillaDSP stopped"}}
+		}), true, []string{"The filters have stopped"}, "Space"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			tt := gowakutest.New(t, Main{State: c.s, Actions: actions(&got)}, gowakutest.Options{Width: 680, Height: 600, Scale: 2, Dark: c.dark})
+			tt.Advance(time.Second)
+			shot(tt, name)
+			for _, w := range tt.Warnings() {
+				t.Error(w)
+			}
+			screen := tt.Dump()
+			for _, s := range c.want {
+				if !strings.Contains(screen, s) {
+					t.Errorf("%q is not on screen:\n%s", s, screen)
+				}
+			}
+			if c.not != "" && strings.Contains(screen, c.not) {
+				t.Errorf("%q is on screen, but does not work now", c.not)
+			}
+		})
+	}
+}
+
+func TestKeys(t *testing.T) {
+	s := sample(engine.Filtered)
+	s.Status.Previous = &daemon.Ref{ID: "example", Version: 2}
+	var got []string
+	tt := gowakutest.New(t, Main{State: s, Actions: actions(&got)}, gowakutest.Options{Width: 680, Height: 600, Scale: 2})
+	for _, c := range []struct {
+		key  input.KeyCode
+		mods input.Modifiers
+		want string
+	}{
+		{input.KeySpace, 0, "switch:"}, {input.KeyF, 0, "switch:FILTERS ON"}, {input.KeyB, 0, "switch:BYPASSED"}, {input.KeyZ, input.ModControl, "undo"},
+		{input.KeyO, input.ModControl, "import"}, {input.KeyT, input.ModControl, "off"}, {input.KeyQ, input.ModControl, "close"},
+	} {
+		got = nil
+		if tt.Key(c.key, c.mods); len(got) != 1 || got[0] != c.want {
+			t.Errorf("%s: got %q", c.want, got)
+		}
+	}
+	// A click leaves the focus on a button. Space must still switch, not repeat the click.
+	for _, button := range []string{"Apply", "Bypassed", "Import...", "Match loudness  (bypass -10.2 dB)", "Turn off"} {
+		tt.Tap(button)
+		got = nil
+		if tt.Key(input.KeySpace, 0); len(got) != 1 || got[0] != "switch:" {
+			t.Errorf("Space after a click on %s: %q", button, got)
+		}
+	}
+	tt.Key(input.KeyF1, 0)
+	shot(tt, "help")
+	if _, ok := tt.Find("Turn the filters off"); !ok {
+		t.Error("F1 does not show the help")
+	}
+}

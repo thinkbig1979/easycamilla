@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4b78ec"/>
+      <stop offset="1" stop-color="#2a50bd"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#g)"/>
+  <!-- The uneven response of a room, which becomes flat. -->
+  <path d="M40 128 C52 128 54 70 70 70 S92 190 110 190 S132 128 148 128 H216" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="176" cy="128" r="23" fill="#fff"/>
+  <circle cx="176" cy="128" r="10" fill="#3661d6"/>
+</svg>
