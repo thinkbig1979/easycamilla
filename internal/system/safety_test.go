@@ -101,7 +101,6 @@ func TestStartOnAnotherOutputIsNotLouder(t *testing.T) {
 	}
 }
 
-// At login, or after a restart of PipeWire, another output can be the default.
 // 0.1.0 applied the volume twice, and saved no last volume. The first start
 // after an upgrade must not be louder than what was heard: 50% of 50%.
 func TestFirstAutomaticStartAfterVersion010(t *testing.T) {
@@ -122,6 +121,25 @@ func TestFirstStartByTheUserKeepsTheVolume(t *testing.T) {
 	a.Expect("turned on by the user", "dac 50%")
 }
 
+// The first attempt fails after the device was lowered. The next one must not
+// lower it again.
+func TestFirstAutomaticStartThatFailsLowersOnce(t *testing.T) {
+	a := newAudio(t)
+	a.Sink("dac", 50, false)
+	r, err := Prepare("dac", 48000, false)
+	a.ok(err)
+	a.Change(func(f *fakeaudio.State) { f.Sinks[InputSink].Stuck = true })
+	if r.Activate(true) == nil {
+		t.Fatal("no error")
+	}
+	a.Expect("the attempt that failed", "dac 25%")
+	_, err = r.Close(true, false)
+	a.ok(err)
+	a.route("dac", true)
+	a.Expect("the next attempt", "dac 25%", InputSink+" 25%")
+}
+
+// At login, or after a restart of PipeWire, another output can be the default.
 func TestAutomaticStartKeepsTheVolume(t *testing.T) {
 	a := newAudio(t)
 	a.Sink("speaker", 10, false)

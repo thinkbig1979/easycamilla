@@ -837,6 +837,14 @@ func (r *Route) Activate(auto bool) error {
 			heard.volume = append(heard.volume, int(int64(v)*int64(v)/65536))
 		}
 		target = quietest(target, heard)
+		// Saved before the device changes: another attempt must not do this again.
+		b, err := json.Marshal(lastLevel{r.Output, target.volume, target.mute})
+		if err != nil {
+			return err
+		}
+		if err := atomicfile.Write(filepath.Join(r.Dir, lastFile), b); err != nil {
+			return err
+		}
 	}
 	if other, ok := all[r.Previous]; ok && r.Previous != r.Output {
 		previous, err := ownLevel(r.Dir, r.Previous)
