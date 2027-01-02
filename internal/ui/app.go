@@ -239,13 +239,18 @@ func (s *appState) apply(id string) {
 	s.call("Applying", daemon.Request{Op: "apply", Profile: daemon.Ref{ID: id}}, nil)
 }
 
+// closed reports whether the user closed the window of the file dialog. The
+// desktop answers 2 then, and 1 to its Cancel button. GoWaku 0.4.0 takes only 1
+// as a cancel, and has no type for the other one.
+func closed(err error) bool { return strings.HasSuffix(err.Error(), "file chooser ended with 2") }
+
 // pick asks for the files of a correction.
 func (s *appState) pick(then func(paths []string)) {
 	d := gowaku.FileDialog{Title: "Choose your correction", Multiple: true, Filters: []gowaku.FileFilter{{Name: "Cavern export, text file with EQ filters, or WAV filters", Patterns: []string{"*.yml", "*.yaml", "*.txt", "*.TXT", "*.wav", "*.WAV", "*.irs", "*.IRS"}}}}
 	gowaku.ShowFileDialog(s.Context(), d, func(paths []string, err error) {
 		if errors.Is(err, gowaku.ErrNoFileDialog) {
 			s.failed(errors.New("this desktop has no file dialog. Drop the files on the window instead"))
-		} else if err != nil {
+		} else if err != nil && !closed(err) {
 			s.failed(err)
 		} else if len(paths) > 0 {
 			then(paths)

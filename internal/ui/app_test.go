@@ -292,6 +292,24 @@ func TestSetupInstallsCamillaDSP(t *testing.T) {
 	}
 }
 
+// The desktop answers 1 to its Cancel button, and 2 if its window is closed.
+// GoWaku takes only 1 as a cancel.
+func TestClosingTheFileDialogIsNoError(t *testing.T) {
+	f := &fake{}
+	tt := start(t, f)
+	tap(tt, "Import...")
+	tt.FileDialog().Fail(errors.New("dbus: file chooser ended with 2"))
+	tt.Advance(time.Second)
+	f.expect(t)
+	if strings.Contains(tt.Dump(), "That did not work") {
+		t.Error("closing the file dialog is shown as an error")
+	}
+	tap(tt, "Import...")
+	tt.FileDialog().Fail(errors.New("dbus: connection closed during the file chooser"))
+	tt.Advance(time.Second)
+	sees(t, tt, "That did not work", "connection closed")
+}
+
 func TestErrorsAreShown(t *testing.T) {
 	f := &fake{list: profiles("a"), fail: errors.New("the filters are for 44100 Hz")}
 	tt := start(t, f)
