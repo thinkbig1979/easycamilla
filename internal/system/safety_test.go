@@ -558,3 +558,31 @@ func TestLostFiltersMuteTheOutput(t *testing.T) {
 		t.Errorf("reported %q, ours %v", muted, names)
 	}
 }
+
+// What the check says about the chosen output, in words for people.
+func TestDoctorNamesTheOutput(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("headphones", 50, false)
+	a.Change(func(s *fakeaudio.State) {
+		s.Rate = 48000
+		s.Add("surround", 50, false).Map = "front-left,front-right,rear-left,rear-right"
+		s.Add("effect", 50, false).Virtual = true
+	})
+	for name, want := range map[string]string{
+		"alsa_output.pci.HiFi__Speaker__sink": "Chosen output: Speaker: not connected",
+		"headphones":                          "",
+		"":                                    "",
+		"surround":                            "Output has two channels: surround has 4",
+		"effect":                              "Output is a real device: effect",
+	} {
+		got := ""
+		for _, f := range Doctor("/nonexistent", name) {
+			if f.Output && !f.OK {
+				got = f.What + ": " + f.Detail
+			}
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+}

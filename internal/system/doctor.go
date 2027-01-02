@@ -16,6 +16,8 @@ type Finding struct {
 	What string
 	// Engine means that installing CamillaDSP solves it.
 	Engine bool
+	// Output means that it is about the chosen output, and not about the computer.
+	Output bool
 	OK     bool
 	// Optional means that the filters work without it.
 	Optional bool
@@ -124,16 +126,22 @@ func Doctor(engine, output string) []Finding {
 			return list
 		}
 	}
+	const other = "choose another output. In a terminal: easycamilla output <name>"
 	s, ok := all[output]
-	if !add(Finding{What: "Output is a real device", OK: ok && s.hardware, Detail: output, Fix: "Choose your speakers in the sound settings, or use: easycamilla output <name>"}) {
+	if !ok {
+		add(Finding{What: "Chosen output: " + ShortName(output), Output: true, Detail: "not connected", Fix: "Connect it, or " + other})
+		return list
+	}
+	name := label(all, output, s)
+	if !add(Finding{What: "Output is a real device", Output: true, OK: s.hardware, Detail: name, Fix: "It may send the sound back and cause feedback, so " + other}) {
 		return list
 	}
 	if s.channels > len(ports) {
-		add(Finding{What: "Output has two channels", Detail: fmt.Sprintf("%s has %d", output, s.channels), Fix: stereoFix})
+		add(Finding{What: "Output has two channels", Output: true, Detail: fmt.Sprintf("%s has %d", name, s.channels), Fix: stereoFix})
 		return list
 	}
 	links, _ := run("pw-link", "-i")
-	add(Finding{What: "Output has a left and a right channel", OK: stereo(links, output), Detail: output,
+	add(Finding{What: "Output has a left and a right channel", Output: true, OK: stereo(links, output), Detail: name,
 		Fix: "Choose a stereo profile for this device in the sound settings, not Pro Audio"})
 	_, err = run("systemctl", "--user", "show-environment")
 	add(Finding{What: "Start at login", OK: err == nil, Optional: true, Fix: "Needs systemd. Without it, start the filters yourself after login"})

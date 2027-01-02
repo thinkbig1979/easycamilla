@@ -4,7 +4,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -197,11 +196,17 @@ func (m Main) footer(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 // notice tells what is wrong and what to do about it, the most urgent first.
 func (m Main) notice() gowaku.Widget {
 	s, out := m.State.Status, m.output(m.State.Status.Output)
-	muted := slices.ContainsFunc(m.State.Outputs, func(o system.Output) bool { return o.Name == s.Output && o.Muted })
+	muted, unfit := false, false
+	gone := s.Output != "" && len(m.State.Outputs) > 0
+	for _, o := range m.State.Outputs {
+		if o.Name == s.Output {
+			muted, unfit, gone = o.Muted, !o.Stereo, false
+		}
+	}
 	b := control.InfoBar{Open: true, Severity: control.SeverityWarning}
 	missing := ""
 	for _, f := range m.State.Findings {
-		if !f.OK && !f.Optional {
+		if !f.OK && !f.Optional && !f.Output { // the output is looked at below, as it is now
 			missing = f.What
 			break
 		}
@@ -218,8 +223,14 @@ func (m Main) notice() gowaku.Widget {
 			b.Severity, b.Title, b.Message = control.SeverityError, "The filters have stopped", s.Silent+" "+s.Problem
 		}
 	case missing != "" && s.State != session.Running:
-		b.Title, b.Message = "This computer needs something first", "Not found: "+missing+"."
+		b.Title, b.Message = "This computer needs something first", "This check failed: "+missing+"."
 		b.Action, b.OnAction = "Show me", m.Actions.Setup
+	case s.State == session.Stopped && gone:
+		b.Title, b.Message = out+" is not connected", "Connect it, or choose another output."
+		b.Action, b.OnAction = "Choose", m.Actions.Output
+	case s.State == session.Stopped && unfit:
+		b.Title, b.Message = "The filters cannot play on "+out, "It needs a stereo profile in the sound settings. Or choose another output."
+		b.Action, b.OnAction = "Choose", m.Actions.Output
 	case s.State == session.Stopped && s.Problem != "":
 		b.Severity, b.Title = control.SeverityError, "The filters have stopped"
 		b.Message = "Your normal output may be muted for safety. Turn the volume down, unmute it in the sound settings, or apply a profile again. " + s.Problem

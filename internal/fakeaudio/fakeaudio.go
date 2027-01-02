@@ -119,6 +119,8 @@ func fakeCommand(name string, args []string) (code int) {
 			}
 		case name == "pw-link":
 			fail("failed to link ports: File exists")
+		case line == "pactl info":
+			fmt.Println("Server Name: PulseAudio (on PipeWire 1.4.2)")
 		case line == "pactl get-default-sink":
 			fmt.Println(a.Default)
 		case args[0] == "set-default-sink":

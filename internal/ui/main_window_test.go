@@ -80,6 +80,24 @@ func TestEverySituationSaysWhatToDo(t *testing.T) {
 		"converted": {change(func(s *State) {
 			s.Library[1].Versions[1] = library.Version{Number: 2, Kind: importer.WAV, Rate: 44100, Channels: 2, Imported: s.Now.AddDate(0, 0, -3), Rates: map[int]string{48000: "x", 96000: "x"}}
 		}), false, []string{"FIR, 44.1 kHz, converted to 48 and 96 kHz, imported 29 Dec 2026, version 2 of 2"}, ""},
+		"chosen-output-gone": {change(func(s *State) {
+			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Output: s.Status.Output, Problem: "the output is not connected"}, Last: s.Status.Profile}
+			s.Outputs = []system.Output{{Name: "a__Headphones__sink", Label: "Headphones", Hardware: true, Stereo: true}}
+			s.Findings = []system.Finding{{What: "Chosen output: Speaker", Output: true}}
+		}), true, []string{"Speaker is not connected", "Connect it, or choose another output.", "Choose"}, "needs something first"},
+		// It was chosen in another mode, and the check is from before the user chose.
+		"chosen-output-back": {change(func(s *State) {
+			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Output: s.Status.Output}, Last: s.Status.Profile}
+			s.Findings = []system.Finding{{What: "Chosen output: Speaker", Output: true}}
+		}), false, []string{"Turn on"}, "not connected"},
+		"chosen-output-unfit": {change(func(s *State) {
+			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Output: s.Status.Output}, Last: s.Status.Profile}
+			s.Outputs[0].Stereo, s.Outputs[0].Channels = false, 6
+		}), false, []string{"The filters cannot play on Speaker", "It needs a stereo profile in the sound settings. Or choose another output.", "Choose"}, "needs something first"},
+		"missing": {change(func(s *State) {
+			s.Status = daemon.Status{Status: session.Status{State: session.Stopped}}
+			s.Findings = []system.Finding{{What: "Command pactl", OK: true}, {What: "PipeWire is the sound system"}}
+		}), false, []string{"This computer needs something first", "This check failed: PipeWire is the sound system.", "Show me"}, "Not found"},
 		"stopped": {change(func(s *State) {
 			s.Status = daemon.Status{Status: session.Status{State: session.Stopped, Problem: "CamillaDSP stopped"}}
 		}), true, []string{"The filters have stopped"}, "Space"},
