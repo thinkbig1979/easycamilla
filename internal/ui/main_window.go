@@ -416,7 +416,7 @@ func (m Main) library(ctx gowaku.BuildContext, th *theme.Theme) gowaku.Widget {
 	} else if len(rows) == 0 {
 		body = basic.Padding{Insets: geom.Symmetric(0, 28), Child: basic.Column{Spacing: theme.Space4, Cross: layout.CrossStretch, Children: []gowaku.Widget{
 			basic.Center{Child: label("Drop your correction here", th.Text.Headline, c.Ink)},
-			basic.Center{Child: label("A CamillaDSP export from Cavern QuickEQ, a text file with EQ filters, or WAV files with filters. Or press Ctrl+O.", th.Text.Caption, c.Ink2)},
+			basic.Center{Child: label("Files from Cavern QuickEQ, Room EQ Wizard, AutoEq and similar programs.", th.Text.Caption, c.Ink2)},
 		}}}
 	}
 	return basic.Column{Spacing: theme.Space10, Cross: layout.CrossStretch, Children: []gowaku.Widget{
