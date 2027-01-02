@@ -392,6 +392,11 @@ func set(q daemon.Request) error {
 func ask(q daemon.Request) (daemon.Response, error) {
 	for range 5 {
 		r, err := app.Call(q)
+		if r.Instead != "" && confirm(r.Offer) {
+			if _, err = app.Call(daemon.Request{Op: "set", Output: &r.Instead}); err == nil {
+				continue
+			}
+		}
 		if err != nil || r.Confirm == "" {
 			return r, err
 		}

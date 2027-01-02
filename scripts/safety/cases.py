@@ -1279,6 +1279,28 @@ def off_while_waiting_other_profile():
     off_while_it_waits("soft", 0, "apply", "room")
 
 
+def chosen_output_is_gone():
+    """As on a laptop with something in the headphone jack: the speaker does not exist then."""
+    audio.start()
+    sink("speaker", 50, audible=True)
+    prepare("speaker")
+    on("-y", "apply", "soft")
+    app("off", answer="y\n")
+    sink("headphones", 30, audible=True)
+    unplug("speaker")
+    check("players moved", wait(lambda: default() == "headphones"), default())
+    offer = "speaker is not connected. Your sound now goes to headphones Audio/Sink sink. Use the filters there?"
+    code, out = app("start", answer="n\n")
+    says("it offers the other output", out, offer)
+    check("after a no: nothing changes", code == 1 and default() == "headphones" and level("headphones") == (30, False), out)
+    code, out = app("start", answer="y\n")
+    says("it offers it again", out, offer)
+    check("after a yes: on", code == 0 and default() == VIRTUAL, out)
+    check("as loud as it was set", level("headphones") == (30, False), level("headphones"))
+    tone()
+    check("the filters play there", max(sides("headphones")) > -80, sides("headphones"))
+
+
 def confirmed_off_asks_nothing_later():
     """The user agreed to the original sound, and heard it. Then no profile is louder than that."""
     before = boost_above_24_khz()
@@ -1320,7 +1342,7 @@ def hostile_export():
 
 
 CASES = {f.__name__.replace("_", "-"): f for f in (  # the slow ones first
-    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, hostile_export, login_at_another_rate, off_while_waiting, off_while_waiting_other_profile, confirmed_off_asks_nothing_later, pipewire_restart_at_another_rate, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
+    pipewire_away_for_long, nothing_loud_is_heard, the_figure_is_what_you_hear, wav_filters_without_a_yml, text_file, two_text_files, hostile_export, login_at_another_rate, off_while_waiting, off_while_waiting_other_profile, chosen_output_is_gone, confirmed_off_asks_nothing_later, pipewire_restart_at_another_rate, filters_at_another_rate, returning_device_is_not_loud, old_background_process, login_while_music_plays, login_on_a_new_output,
     mute_survives_a_restart_of_pipewire, crash_loop,
     package_removal, install_script_remove, pipewire_restart, pipewire_restart_late_device, login_keeps_the_volume, device_returns_louder,
     off_returns_to_the_chosen_output, off_to_a_louder_device, crash_after_a_change_of_output, mute_survives_a_change_of_output,

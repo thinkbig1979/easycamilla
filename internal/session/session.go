@@ -89,7 +89,7 @@ func Start(o Options, config []byte) (*Session, error) {
 	go s.run(ready)
 	if err := <-ready; err != nil {
 		<-s.done
-		return nil, errors.Join(err, s.err)
+		return nil, s.err // with this error, and what went wrong after it
 	}
 	return s, nil
 }

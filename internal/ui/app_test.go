@@ -28,7 +28,8 @@ type fake struct {
 	log      []string
 	confirm  string // question of the next requests, until this figure is confirmed
 	louder   float64
-	fail     error // of every request
+	fail     error  // of every request
+	instead  string // the output to offer, because the chosen one is gone
 	noEngine bool
 	auto     bool
 	preview  client.Preview
@@ -55,7 +56,11 @@ func (f *fake) Call(q daemon.Request) (daemon.Response, error) {
 		return daemon.Response{Confirm: f.confirm, Louder: daemon.Louder{Sound: f.louder}}, nil
 	}
 	f.confirm = ""
+	if f.instead != "" && q.Op != "set" {
+		return daemon.Response{Instead: f.instead, Offer: "Speaker is not connected. Your sound now goes to USB DAC. Use the filters there?"}, errors.New("Speaker is not connected")
+	}
 	if q.Output != nil {
+		f.instead = ""
 		f.add("output %s", *q.Output)
 		f.status.Output = *q.Output
 		return daemon.Response{}, nil
@@ -289,6 +294,21 @@ func TestSetupInstallsCamillaDSP(t *testing.T) {
 	tap(tt, "Close")
 	if strings.Contains(tt.Dump(), "needs something first") {
 		t.Error("the notice stays")
+	}
+}
+
+func TestOutputIsGone(t *testing.T) {
+	f := &fake{list: profiles("a"), instead: "usb"}
+	tt := start(t, f)
+	tap(tt, "Apply")
+	sees(t, tt, "Use another output?", "Your sound now goes to USB DAC. Use the filters there?")
+	shot(tt, "output-gone")
+	tap(tt, "Cancel")
+	f.expect(t)
+	tap(tt, "Apply", "Use USB DAC")
+	f.expect(t, "output usb", "apply a")
+	if strings.Contains(tt.Dump(), "That did not work") {
+		t.Error("it is a question, not an error")
 	}
 }
 

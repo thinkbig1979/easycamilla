@@ -205,7 +205,23 @@ func sentence(err error) string {
 // call sends a request, and puts its question to the user.
 func (s *appState) call(busy string, q daemon.Request, done func()) {
 	var r daemon.Response
-	s.background(busy, func() (err error) { r, err = s.app.Backend.Call(q); return err }, func() {
+	s.background(busy, func() (err error) {
+		if r, err = s.app.Backend.Call(q); r.Instead != "" {
+			return nil // a question, see below
+		}
+		return err
+	}, func() {
+		if name := r.Instead; name != "" {
+			s.dialog(func(dismiss func()) overlay.Dialog {
+				return overlay.Dialog{Title: "Use another output?", Message: r.Offer, Width: 400, Actions: []gowaku.Widget{
+					button("Cancel", control.ButtonNormal, dismiss),
+					button("Use "+Main{State: s.view}.output(name), control.ButtonPrimary, then(dismiss, func() {
+						s.call(busy, daemon.Request{Op: "set", Output: &name}, func() { s.call(busy, q, done) })
+					})),
+				}}
+			})
+			return
+		}
 		if r.Confirm == "" {
 			s.muted(r.Muted)
 			if done != nil {

@@ -134,8 +134,13 @@ type Response struct {
 	Confirm string `json:"confirm,omitempty"`
 	Louder  Louder `json:"louder"`
 	// Muted is the output that was muted for safety.
-	Muted  string `json:"muted,omitempty"`
-	Status Status `json:"status"`
+	Muted string `json:"muted,omitempty"`
+	// Instead is set with an Error, if the chosen output is not connected: the
+	// one that players use now. Offer is the question. After a yes, set it as
+	// Output and repeat the request.
+	Instead string `json:"instead,omitempty"`
+	Offer   string `json:"offer,omitempty"`
+	Status  Status `json:"status"`
 }
 
 type Dirs struct{ State, Config, Data string }
@@ -688,6 +693,9 @@ func (d *daemon) applyAside(ref Ref, confirmed *Louder) (Response, error) {
 	if d.ending {
 		return Response{}, errors.New("the background process is ending. Try again")
 	}
+	if r, err := d.outputGone(); err != nil {
+		return r, err
+	}
 	wish := d.wishes
 	d.loading++
 	next, err := d.loadAside(ref)
@@ -703,6 +711,26 @@ func (d *daemon) applyAside(ref Ref, confirmed *Louder) (Response, error) {
 		return Response{}, errors.New("this was not applied, because something else was asked meanwhile")
 	}
 	return d.use(next, confirmed, false)
+}
+
+// outputGone is an error if the filters are to be turned on, and the chosen
+// output is not connected. The answer then offers the one that players use now,
+// if the filters can play there. It is a question, because a correction for one
+// device can sound wrong on another.
+func (d *daemon) outputGone() (r Response, err error) {
+	name := d.settings.Output
+	if d.sess != nil || name == "" {
+		return r, nil
+	}
+	if ok, err := system.Present(name); ok || err != nil {
+		return r, nil // the start reports what else is wrong
+	}
+	gone := system.ShortName(name) + " is not connected."
+	if now, err := system.DefaultSink(); err == nil && system.CheckOutput(now, d.settings.AllowVirtual) == nil {
+		label, _, _ := system.Elsewhere()
+		r.Instead, r.Offer = now, fmt.Sprintf("%s Your sound now goes to %s. Use the filters there?", gone, label)
+	}
+	return r, errors.New(gone + " Connect it, or choose another output")
 }
 
 // use turns on the filters of a loaded profile.

@@ -172,6 +172,54 @@ func TestWaitingForTheOutput(t *testing.T) {
 	}
 }
 
+// The user turns the filters on, and the chosen output is gone. The answer
+// offers the one that players use now. Laptops do this: with something in the
+// headphone jack, the speaker no longer exists.
+func TestChosenOutputIsGone(t *testing.T) {
+	a := fakeaudio.New(t)
+	a.Sink("headphones", 50, false)
+	a.Change(func(s *fakeaudio.State) { s.Rate = 48000 })
+	d := newDaemon(t)
+	d.settings.Output = "alsa_output.pci.HiFi__Speaker__sink"
+	d.saved.Active = &Ref{"soft", 1}
+	ask := func(q Request) (Response, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.handle(q)
+	}
+	for _, q := range []Request{{Op: "start"}, {Op: "apply", Profile: Ref{"medium", 1}}} {
+		r, err := ask(q)
+		if err == nil || err.Error() != "Speaker is not connected. Connect it, or choose another output" {
+			t.Errorf("%s: %v", q.Op, err)
+		}
+		if r.Instead != "headphones" || r.Offer != "Speaker is not connected. Your sound now goes to headphones. Use the filters there?" {
+			t.Errorf("%s: %+v", q.Op, r)
+		}
+	}
+	a.ExpectDefault("nothing was moved", "headphones")
+	// An output that cannot be used is not offered.
+	for name, change := range map[string]func(*fakeaudio.Sink){
+		"surround":  func(s *fakeaudio.Sink) { s.Map = "front-left,front-right,rear-left,rear-right" },
+		"an effect": func(s *fakeaudio.Sink) { s.Virtual = true },
+	} {
+		var before fakeaudio.Sink
+		a.Change(func(s *fakeaudio.State) { before = *s.Sinks["headphones"]; change(s.Sinks["headphones"]) })
+		if r, err := ask(Request{Op: "start"}); err == nil || r.Instead != "" || r.Offer != "" {
+			t.Errorf("%s: %+v, %v", name, r, err)
+		}
+		a.Change(func(s *fakeaudio.State) { *s.Sinks["headphones"] = before })
+	}
+	// After a yes, the client chooses it and starts again.
+	now := "headphones"
+	if _, err := ask(Request{Op: "set", Output: &now}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := ask(Request{Op: "start"})
+	if err == nil || r.Instead != "" || strings.Count(err.Error(), "/nonexistent/camilladsp") != 1 {
+		t.Errorf("there is no engine, said once: %+v, %v", r, err)
+	}
+}
+
 func TestSilenceWhileOffIsReported(t *testing.T) {
 	a := fakeaudio.New(t)
 	a.Sink("speaker", 50, true)

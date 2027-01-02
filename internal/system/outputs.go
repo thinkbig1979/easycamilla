@@ -63,6 +63,15 @@ func label(all map[string]sink, name string, s sink) string {
 	return cmp.Or(s.port, s.description, name)
 }
 
+// ShortName shortens a PipeWire name such as
+// alsa_output.pci-0000_00_1f.3-...HiFi__Speaker__sink to Speaker.
+func ShortName(s string) string {
+	if p := strings.Split(strings.TrimSuffix(s, "__sink"), "__"); len(p) > 1 {
+		return p[len(p)-1]
+	}
+	return s
+}
+
 // Unfit says in a few words why the filters cannot play on it, or nothing.
 func (o Output) Unfit() string {
 	switch {

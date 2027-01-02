@@ -267,7 +267,7 @@ func (m Main) output(name string) string {
 			return o.Label
 		}
 	}
-	return outputName(name) // not connected
+	return system.ShortName(name) // not connected
 }
 
 // last is the name of the profile that Turn on applies, if it still exists.
@@ -485,13 +485,4 @@ func when(t, now time.Time) string {
 		return "today " + t.Format("15:04")
 	}
 	return t.Format("2 Jan 2006")
-}
-
-// outputName shortens a PipeWire name such as
-// alsa_output.pci-0000_00_1f.3-...HiFi__Speaker__sink to Speaker.
-func outputName(s string) string {
-	if p := strings.Split(strings.TrimSuffix(s, "__sink"), "__"); len(p) > 1 {
-		return p[len(p)-1]
-	}
-	return s
 }

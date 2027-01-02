@@ -334,6 +334,7 @@ Without the filters and the app's volume, the same music can be far louder: the 
 | --- | --- |
 | Engine stopped or connection lost | Silence, then the filters come back by themselves. The status shows the last problem |
 | Output device unplugged | Say so, stay silent, resume when it returns |
+| Filters turned on by hand, and the chosen output is gone. On many laptops, the speaker disappears when something is in the headphone jack | Ask: "Speaker is not connected. Your sound now goes to Headphones. Use the filters there?" |
 | Output not connected at login | Say so, and where the sound goes meanwhile, without the filters |
 | Another program changed the configuration, where the port could not be closed | The app owns this CamillaDSP, so it restores its own configuration and says so |
 | Clipping | Show the count |
